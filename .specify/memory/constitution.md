@@ -1,62 +1,79 @@
 <!--
 SYNC IMPACT REPORT
 ==================
-Version change: 1.1.0 → 1.2.0
-Amendment: Added Principle IX — OpenTelemetry Instrumentation Standard;
-           strengthened Principle V with OTel mandate; added CI/CD Pipeline
-           Governance sub-section to Development Workflow; updated Technology
-           Standards table with OpenTelemetry and CI/CD pipeline rows.
-
-Modified principles:
-  - Principle V (Observability): OTel telemetryMode in host.json now mandatory;
-    OTEL_SERVICE_NAME env var required; correlation via W3C TraceContext mandated
-  - Principle VIII (Isolated Worker): startup section updated — OTel wiring added
-    alongside App Insights worker service
+Version change: 1.2.0 -> 2.0.0   (DRAFT, not ratified)
+Reason: subordinate this constitution to the workspace platform constitution
+and align it with ADRs 0001-0005.
 
 Added sections:
-  - Principle IX: OpenTelemetry Instrumentation Standard (host.json, packages,
-    Program.cs configuration, correlation, exporters, forbidden patterns)
-  - Development Workflow §8: CI/CD Pipeline Governance (stage gates, slot swap,
-    Bicep what-if, test gates, workload identity federation)
+  - Precedence: platform constitution + ADRs are binding and win on conflict.
 
-Updated sections:
-  - Technology Standards: added OpenTelemetry row; updated CI/CD row
+Modified principles:
+  - I: Service Bus queues only (Basic tier). Broker DLQ for messages,
+    `quarantine` for data (ADR 0001). No silent drops. Contracts vendored
+    from root (ADR 0004).
+  - VIII (Idempotency & Defensive Patterns): deterministic failures are not
+    retried; silver is partitioned by data date so reprocessing replaces
+    instead of duplicating.
+  - IX: span names bronze.write -> silver.write / quarantine.write (ADR 0001).
 
-Removed sections: N/A
+Modified sections:
+  - Technology Standards: Messaging is Basic tier, queues only (was
+    Standard/Premium with sessions).
+  - Governance: no longer supersedes all other conventions.
 
-Templates requiring updates:
-  - .specify/templates/plan-template.md  ✅ OTel + CI/CD rows in Technical
-    Context; Constitution Check updated with OTel gate
-  - .specify/templates/spec-template.md  ✅ Observability success criteria hint
-    added for OTel trace coverage
-  - .specify/templates/tasks-template.md ✅ Phase 2 Foundational now lists OTel
-    wiring and CI/CD pipeline setup as expected tasks
+Flagged for owner review (NOT changed in this draft):
+  - Deployment slots, Premium warmup and the full CI/CD stage-gate table are
+    heavy for the current stage and will generate pipeline tasks.
+  - MediatR mandate: verify licence terms of current MediatR versions.
+  - TODO(RATIFICATION_DATE) and TODO(CI_PLATFORM) carried over.
 
 Follow-up TODOs:
-  - TODO(RATIFICATION_DATE): Confirm exact project kickoff date if different from 2026-03-13.
-  - TODO(CI_PLATFORM): Confirm GitHub Actions vs Azure DevOps for pipeline implementation.
+  - Vendor docs/platform-constitution.md and add it to the drift check.
+  - Implementation work is tracked in docs/contract-migration.md.
 -->
 
 # DatasetProcessingFunction Constitution
+
+## Precedence
+
+1. Workspace ADRs (`docs/adr/`) and the **platform constitution**
+   (`.specify/memory/platform-constitution.md`, a byte-identical copy of the
+   workspace `docs/platform-constitution.md`). **Read the platform constitution
+   before this file.** Every `/speckit.plan` Constitution Check covers both.
+2. This service constitution: service-specific rules only.
+3. Feature specs, plans and tasks.
+
+A rule in this file that contradicts a higher level is a defect: raise it, do
+not follow it.
 
 ## Core Principles
 
 ### I. Event-Driven Architecture First
 
-All inter-service and cross-bounded-context communication MUST be asynchronous and event-based.
-No component may call another component's internal logic directly; integration MUST occur via
-published domain events or integration events on a message broker (Azure Service Bus / Event Grid).
+All inter-service communication MUST be asynchronous and event-based over
+Azure Service Bus **queues** (Basic tier: no topics, subscriptions, sessions
+or Event Grid). No component may call another component's internal logic
+directly.
 
-- Every dataset ingestion trigger MUST produce a typed domain event.
-- Downstream consumers MUST be decoupled from the producer; they subscribe to events, never to
-  internal APIs.
-- Event contracts (schema + version) are first-class artifacts; changes follow a
-  backward-compatible versioning strategy before any breaking change is shipped.
-- Dead-letter queues MUST be configured on all subscriptions; unprocessable messages MUST be
-  routed to DLQ, not silently dropped.
+- Every processed dataset MUST produce a typed, versioned event (ADR 0002)
+  registered in the root `contracts/` registry.
+- Consumers are decoupled from producers; they integrate through events and
+  contracts, never internal APIs.
+- Event contracts are first-class artifacts owned by the Contract Owner. This
+  service uses byte-identical vendored copies (ADR 0004) and never edits them
+  by hand.
+- **The broker DLQ is for messages; quarantine is for data** (ADR 0001).
+  Unprocessable messages (invalid envelope, unknown event type, unreadable
+  source object) are dead-lettered on the first attempt. Readable-but-invalid
+  data is written to `quarantine` with a reason code and the message is
+  completed. Data problems MUST NOT be dead-lettered.
+- No silent drops: every source row ends in `silver`, in `quarantine`, or is
+  counted as an identical duplicate.
 
-**Rationale**: Aligns with EventDriven.ReferenceArchitecture. Decoupling enables independent
-scaling, replay, and fault isolation — critical for a dataset ingestion pipeline with variable load.
+**Rationale**: Decoupling enables independent scaling, replay and fault
+isolation. Separating message failures from data failures keeps operator
+signals actionable and data-quality signals measurable.
 
 ### II. Domain-Driven Design
 
@@ -222,6 +239,11 @@ Concrete implementation rules follow directly from Microsoft's official guidance
   `Complete` / `DeadLetter` explicitly after processing so failures are not silently lost.
 - Poison messages that cannot be processed after the configured delivery-count threshold MUST be
   routed to the DLQ; no swallowed exceptions permitted at the trigger boundary.
+- Deterministic failures are never retried; only transient errors are abandoned for
+  redelivery, bounded by the queue's explicit `maxDeliveryCount` (AGENTS.md failure
+  classification policy).
+- Silver output is partitioned by the data date of each record and written
+  deterministically, so reprocessing replaces output instead of duplicating it (ADR 0001).
 
 #### host.json Tuning (Service Bus)
 
@@ -337,12 +359,12 @@ between slots, local dev, and production.
 
 #### Custom Spans and Metrics
 
-- Significant domain operations (CSV parsing batch, validation run, Bronze write) MUST be
+- Significant domain operations (CSV parsing batch, validation run, silver write, quarantine write) MUST be
   wrapped in a named OTel Activity span so they appear as child spans in distributed traces.
 - Custom business metrics (record count, validation fail count) MUST be emitted via
   `System.Diagnostics.Metrics.Meter` / OTel `Meter` API, not via `TelemetryClient` directly.
 - Span and metric names MUST follow the OpenTelemetry semantic conventions naming pattern:
-  `{component}.{operation}` (e.g., `dataset.validation.run`, `bronze.write.batch`).
+  `{component}.{operation}` (e.g., `dataset.validation.run`, `silver.write.batch`).
 
 **Rationale**: OpenTelemetry provides a single, vendor-neutral telemetry layer that correlates
 traces and logs across the host and worker process boundaries — a critical gap in the legacy
@@ -355,7 +377,7 @@ OTLP-compliant backend, supporting future observability tooling changes without 
 | ------- | -------------- | --------- |
 | Runtime | .NET 10 (LTS) Isolated Worker | Current LTS; isolated model preferred for DI flexibility |
 | Function Host | Azure Functions v4 | Stable, supports .NET 10 isolated |
-| Messaging | Azure Service Bus (Standard/Premium) | Reliable delivery, sessions, DLQ support |
+| Messaging | Azure Service Bus **Basic** tier: queues only (no topics, subscriptions or sessions) | Current platform tier; upgrading is a platform decision, not a service one |
 | IaC | Bicep + AZD (`azd up`) | Project requirement; reproducible fabric |
 | Mediation | MediatR | CQRS dispatch, consistent with EventDriven.ReferenceArchitecture |
 | Logging | `Microsoft.Extensions.Logging` via OTel → App Insights | Structured telemetry, W3C trace correlation (Principle IX) |
@@ -407,7 +429,9 @@ entry in the feature plan.
 
 ## Governance
 
-This constitution supersedes all other project conventions, README guidance, and verbal agreements.
+This constitution is subordinate to the platform constitution and the
+workspace ADRs (see Precedence). Within those bounds it governs this
+repository. Amendments require:
 Amendments require:
 
 1. A draft PR updating `.specify/memory/constitution.md` with a version bump.
@@ -422,4 +446,4 @@ constitution command workflow.
 `Constitution Check` gate in `plan-template.md`. Violations MUST be documented in the
 `Complexity Tracking` table of the relevant plan with justification.
 
-**Version**: 1.2.0 | **Ratified**: 2026-03-13 | **Last Amended**: 2026-03-15
+**Version**: 2.0.0 (DRAFT) | **Ratified**: 2026-03-13 | **Last Amended**: 2026-12-12
