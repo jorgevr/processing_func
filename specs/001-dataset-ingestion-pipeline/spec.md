@@ -3,7 +3,7 @@
 **Feature Branch**: `001-dataset-ingestion-pipeline`
 **Created**: 2026-03-15
 **Updated**: 2026-03-23
-**Status**: Draft
+**Status**: SUPERSEDED (2026-12-13) by spec 003 and the Layer 2 brief (`docs/layer2-processing-spec.md` in the workspace root), per ADR 0001 layer naming. Historical record only: do not implement from this spec. Where it says processing writes "Bronze" or that silver/quality/gaps live in a separate function, the brief and ADR 0001 win.
 **Scope**: This function covers the **raw → Bronze** step of the medallion pipeline only.
 Silver-layer processing (Bronze → Silver, gap detection, quality metrics, ML features) is
 handled by a separate function triggered by `dataset.bronze.available`.
