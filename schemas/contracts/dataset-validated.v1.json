@@ -95,6 +95,11 @@
           "type": "string",
           "pattern": "^https?://[^ ]+$",
           "description": "Absolute blob-endpoint URI of the written Parquet partition (ADR 0001 renames bronze_path to silver_path; ADR 0005 fixes the blob form). A file spanning two data dates writes two partitions; this names the partition root for the dataset."
+        },
+        "quality_ref": {
+          "type": "string",
+          "pattern": "^https?://[^ ]+$",
+          "description": "Optional. Absolute blob-endpoint URI (same form as silver_path) of the quality record processing writes for this dataset version (Layer 2 brief FR-11, FR-13, decision D3). Additive minor change under ADR 0002 rule 2; not required because existing producers do not send it yet."
         }
       }
     }
