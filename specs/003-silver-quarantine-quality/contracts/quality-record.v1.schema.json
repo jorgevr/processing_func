@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jorgevr/anomalIA-app/contracts/quality-record.v1.json",
+  "title": "quality-record.v1",
+  "description": "PROPOSED by processing-func spec 003 (R3.9, brief FR-11, FR-11a, FR-13). At-rest record written once per processed dataset version under silver/_quality/. Not yet registered with the Contract Owner; the $id is a placeholder in the registry's naming scheme. Gap fields are added by spec 004 as an additive minor version.",
+  "type": "object",
+  "required": [
+    "dataset_id", "source_object_id", "version", "correlation_id", "event_id", "source_vendor",
+    "source_class", "outcome", "processed_at", "source_timezone_assumption", "counts",
+    "quarantine_by_reason", "partitions", "series"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "dataset_id": { "type": "string", "minLength": 1 },
+    "source_object_id": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+    "version": { "type": "integer", "minimum": 1 },
+    "correlation_id": { "$ref": "#/$defs/uuid" },
+    "event_id": { "$ref": "#/$defs/uuid" },
+    "source_vendor": { "type": "string", "minLength": 1 },
+    "source_class": { "type": "string", "enum": ["historical-static", "live-recoverable"] },
+    "outcome": { "type": "string", "enum": ["silver", "quarantined_file"] },
+    "file_reason_code": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{2,63}$",
+      "description": "Present only when outcome is quarantined_file."
+    },
+    "processed_at": { "$ref": "#/$defs/timestamp" },
+    "source_timezone_assumption": { "type": "string", "enum": ["assumed_utc", "explicit_offset", "mixed", "not_applicable"] },
+    "counts": {
+      "type": "object",
+      "required": ["source", "silver", "quarantine", "identical_duplicates"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "integer", "minimum": 0 },
+        "silver": { "type": "integer", "minimum": 0 },
+        "quarantine": { "type": "integer", "minimum": 0 },
+        "identical_duplicates": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "quarantine_by_reason": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[A-Z][A-Z0-9_]{2,63}$" },
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
+    "observed_range": {
+      "type": ["object", "null"],
+      "required": ["start", "end"],
+      "additionalProperties": false,
+      "properties": {
+        "start": { "$ref": "#/$defs/timestamp" },
+        "end": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "partitions": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+      "description": "UTC data dates written to silver for this source and version. Empty for K=N and for file-level quarantine."
+    },
+    "series": {
+      "type": "array",
+      "description": "One entry per mapped numeric column present in silver. Empty for file-level quarantine.",
+      "items": {
+        "type": "object",
+        "required": ["name", "frequency_source", "timestamps_present", "blank_cells_as_null", "mapping_version"],
+        "additionalProperties": true,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "frequency_source": { "type": "string", "enum": ["declared", "inferred", "undetermined"] },
+          "expected_frequency_minutes": { "type": ["integer", "null"], "minimum": 1, "description": "The frequency in force: the declared value (any positive whole number of minutes) when frequency_source is declared, else the inferred standard step. Null when undetermined." },
+          "inferred_frequency_minutes": { "type": ["integer", "null"], "enum": [1, 5, 10, 15, 30, 60, null], "description": "Median interval snapped to the nearest standard step. The only field restricted to the standard steps." },
+          "declared_frequency_minutes": { "type": ["integer", "null"], "minimum": 1 },
+          "median_interval_minutes": { "type": ["number", "null"], "minimum": 0 },
+          "frequency_mismatch": { "type": "boolean", "description": "True only when a frequency is declared and the inferred step differs." },
+          "timestamps_present": { "type": "integer", "minimum": 0 },
+          "blank_cells_as_null": { "type": "integer", "minimum": 0, "description": "Number of blank cells in this column written to silver as null (brief FR-11 quality counts; research D7). Accepted rows only." },
+          "timestamps_expected": { "type": ["integer", "null"], "minimum": 0 },
+          "completeness_ratio": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+          "mapping_version": { "type": "string", "pattern": "^(v[0-9]+|unknown)$" }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "frequency_source": { "const": "undetermined" } }, "required": ["frequency_source"] },
+            "then": {
+              "properties": {
+                "expected_frequency_minutes": { "type": "null" },
+                "completeness_ratio": { "type": "null" }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "outcome": { "const": "quarantined_file" } }, "required": ["outcome"] },
+      "then": { "required": ["file_reason_code"] }
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    }
+  }
+}
