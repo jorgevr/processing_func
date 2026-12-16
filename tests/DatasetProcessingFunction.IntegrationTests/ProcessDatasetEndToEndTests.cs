@@ -75,7 +75,7 @@ public sealed class ProcessDatasetEndToEndTests
         var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
 
         var result = await handler.Handle(
-            new ProcessDatasetCommand(
+            TestCommands.Create(
                 "vendor-abc-20260315-001",
                 new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/data.csv"),
                 "vendor-abc", "v2",
@@ -108,7 +108,7 @@ public sealed class ProcessDatasetEndToEndTests
         var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
 
         var act = async () => await handler.Handle(
-            new ProcessDatasetCommand(
+            TestCommands.Create(
                 "vendor-abc-20260315-002",
                 new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/bad.csv"),
                 "vendor-abc", "v2",
@@ -143,7 +143,7 @@ public sealed class ProcessDatasetEndToEndTests
         var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
 
         var act = async () => await handler.Handle(
-            new ProcessDatasetCommand(
+            TestCommands.Create(
                 "vendor-abc-20260315-003",
                 new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/bad-range.csv"),
                 "vendor-abc", "v2",
@@ -178,7 +178,7 @@ public sealed class ProcessDatasetEndToEndTests
         var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
 
         var act = async () => await handler.Handle(
-            new ProcessDatasetCommand(
+            TestCommands.Create(
                 "vendor-abc-20260315-004",
                 new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/empty.csv"),
                 "vendor-abc", "v2",

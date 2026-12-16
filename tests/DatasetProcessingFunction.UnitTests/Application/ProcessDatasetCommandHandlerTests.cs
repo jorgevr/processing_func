@@ -27,7 +27,7 @@ public sealed class ProcessDatasetCommandHandlerTests
             new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
             NullLogger<ProcessDatasetCommandHandler>.Instance);
 
-    private static ProcessDatasetCommand BuildCommand() => new(
+    private static ProcessDatasetCommand BuildCommand() => TestCommands.Create(
         "vendor-abc-20260315-001",
         new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/data.csv"),
         "vendor-abc",
@@ -240,7 +240,7 @@ public sealed class ProcessDatasetCommandHandlerTests
                 It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
 
-        var command = new ProcessDatasetCommand(
+        var command = TestCommands.Create(
             "vendor-abc-20260315-001",
             new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/data.csv"),
             "vendor-abc", "v2", guidCorrelationId);
