@@ -34,8 +34,8 @@ description: "Task list for spec 003: silver by data date, quarantine, idempoten
 
 **Purpose**: pieces every story consumes. No story work starts until this phase is green.
 
-- [ ] T003 [P] Write failing tests for `SourceIdentity` (derives `DatasetId` as `{site_id}_{category}`; `SourceObjectId` is the first 16 lowercase hex chars of SHA-256 over the UTF-8 `source_url`; identical across versions, different for `_v1` vs a different file) in `UT/Domain/SourceIdentityTests.cs` [R3.5]
-- [ ] T004 Implement `SourceIdentity` value object in `Dom/ValueObjects/SourceIdentity.cs` [R3.5]
+- [x] T003 [P] Write failing tests for `SourceIdentity` (derives `DatasetId` as `{site_id}_{category}`; `SourceObjectId` is the first 16 lowercase hex chars of SHA-256 over the UTF-8 `source_url`; identical across versions, different for `_v1` vs a different file) in `UT/Domain/SourceIdentityTests.cs` [R3.5]
+- [x] T004 Implement `SourceIdentity` value object in `Dom/ValueObjects/SourceIdentity.cs` [R3.5]
 - [ ] T005 [P] Write failing tests that the widened inbound model deserialises `id`, `traceparent`, `ingestion_timestamp`, `mapping_version`, and `data.version`, `data.file_hash`, `data.source_url`, `data.site_id`, `data.category` from the vendored example events, in `UT/Functions/DatasetAvailableEventModelTests.cs` (if `UnitTests` has no project reference to the Functions project, put this test in `IT/Functions/` instead of adding the reference) [R3.8, R3.10]
 - [ ] T006 Widen `DatasetAvailableEvent`/`DatasetAvailableEventData` in `Fn/Functions/ProcessDatasetFunction.cs` and add `EventId`, `TraceParent`, `IngestionTimestamp`, `MappingVersion`, `SourceUrl`, `Version`, `FileHash`, `SiteId`, `Category` to `App/Commands/ProcessDatasetCommand.cs`; update the existing handler tests' command construction [R3.8, R3.10]
 - [ ] T007 [P] Write failing tests for `IContractValidator` (loads a vendored schema eagerly at construction, fails construction if the file is missing or invalid, returns errors, no dependency on `format` packages, unknown `data` fields accepted) in `UT/Infrastructure/Contracts/VendoredContractValidatorTests.cs` [R3.2, R3.9]
