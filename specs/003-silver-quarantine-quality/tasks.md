@@ -25,8 +25,8 @@ description: "Task list for spec 003: silver by data date, quarantine, idempoten
 ## Phase 1: Setup
 
 - [ ] T085 **Contract Owner hand-off (first task; US1 depends on it).** Write `specs/003-silver-quarantine-quality/handoff-adr-0001-silver-naming.md` asking the Contract Owner to amend ADR 0001 so silver objects are named `{dataset_id}/{data_date}/{source_object_id}.parquet`, with `source_object_id` = first 16 hex chars of SHA-256 over `data.source_url`, `data_date` = UTC date, and `silver_path` naming the `{dataset_id}/` prefix; include the collision evidence (site 9068 `_v1`/`_v2`, date-range chunks) and research D1. Record the amendment's reference in the PR description; do not start US1 until it is accepted or the Contract Owner has said to proceed [R3.5]
-- [ ] T001 Run the baseline gates (restore, build, format check, unit and integration tests) and record which tests pass before any change, in the PR description draft [R3.*]
-- [ ] T002 [P] Create the shared in-memory test fakes folder `UT/Fakes/` with `InMemoryBlobContainer` (put, get, delete, list by prefix, ETag support, delete-by-prefix) used by every writer and state-store test [R3.*]
+- [x] T001 Run the baseline gates (restore, build, format check, unit and integration tests) and record which tests pass before any change, in the PR description draft [R3.*]
+- [x] T002 [P] Create the shared in-memory test fakes folder `UT/Fakes/` with `InMemoryBlobContainer` (put, get, delete, list by prefix, ETag support, delete-by-prefix) used by every writer and state-store test [R3.*]
 
 ---
 
