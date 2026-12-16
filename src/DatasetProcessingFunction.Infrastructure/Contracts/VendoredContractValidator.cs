@@ -79,6 +79,13 @@ public sealed class VendoredContractValidator : IContractValidator
                 $"Vendored contract schema '{resourceName}' is missing: no embedded resource with " +
                 $"that name exists in assembly '{assembly.GetName().Name}'.");
 
+        return FromStream(stream, resourceName, expectedSchemaId);
+    }
+
+    /// <summary>Reads <paramref name="stream"/> fully and builds the validator from its text.</summary>
+    public static VendoredContractValidator FromStream(
+        Stream stream, string schemaName, string? expectedSchemaId = null)
+    {
         string text;
         try
         {
@@ -88,10 +95,10 @@ public sealed class VendoredContractValidator : IContractValidator
         catch (Exception ex)
         {
             throw new InvalidOperationException(
-                $"Vendored contract schema '{resourceName}' could not be read: {ex.Message}", ex);
+                $"Vendored contract schema '{schemaName}' could not be read: {ex.Message}", ex);
         }
 
-        return new VendoredContractValidator(resourceName, text, expectedSchemaId);
+        return new VendoredContractValidator(schemaName, text, expectedSchemaId);
     }
 
     public ContractValidationResult Validate(string rawJson)
@@ -110,13 +117,20 @@ public sealed class VendoredContractValidator : IContractValidator
         return ContractValidationResult.Invalid(errors.Count > 0 ? errors : ["The document does not satisfy the schema."]);
     }
 
-    private static List<string> Collect(EvaluationResults results) =>
-        (results.Details ?? [])
-            .Where(d => d.Errors is { Count: > 0 })
+    // Root-level (InstanceLocation == "") details first: JsonSchema.Net's List output also reports
+    // leaf failures inside a correctly-failing `not` branch, which are evaluation noise; every
+    // genuine failure is already named at the root. Falls back to all details if none is at the root.
+    private static List<string> Collect(EvaluationResults results)
+    {
+        var withErrors = (results.Details ?? []).Where(d => d.Errors is { Count: > 0 }).ToList();
+        var root = withErrors.Where(d => d.InstanceLocation.ToString().Length == 0).ToList();
+
+        return (root.Count > 0 ? root : withErrors)
             .SelectMany(d => d.Errors!.Select(e =>
             {
                 var at = d.InstanceLocation.ToString();
                 return at.Length == 0 ? $"{e.Key}: {e.Value}" : $"{at}: {e.Key}: {e.Value}";
             }))
             .ToList();
+    }
 }
