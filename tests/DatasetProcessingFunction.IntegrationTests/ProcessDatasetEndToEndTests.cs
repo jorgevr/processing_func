@@ -82,8 +82,7 @@ public sealed class ProcessDatasetEndToEndTests
                 "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
             CancellationToken.None);
 
-        result.Success.Should().BeTrue();
-        result.RecordsProcessed.Should().Be(5);
+        result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(5);
         writerMock.Verify(w => w.WriteAsync(
             It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
             It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);

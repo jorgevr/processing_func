@@ -66,7 +66,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
-        result.Success.Should().BeTrue();
+        result.Should().BeOfType<ProcessDatasetResult.Published>();
         _writerMock.Verify(w => w.WriteAsync(
             It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
             It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -256,7 +256,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         var result = await BuildHandler().Handle(command, CancellationToken.None);
 
-        result.Success.Should().BeTrue("processing should succeed regardless of CorrelationId format");
+        result.Should().BeOfType<ProcessDatasetResult.Published>("processing should succeed regardless of CorrelationId format");
         rootSpan.Should().NotBeNull();
         rootSpan!.Tags.Should().Contain(t => t.Key == "correlation_id" && t.Value == guidCorrelationId);
     }

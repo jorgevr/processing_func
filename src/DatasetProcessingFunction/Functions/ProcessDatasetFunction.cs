@@ -137,19 +137,23 @@ public sealed class ProcessDatasetFunction
         {
             var result = await _mediator.Send(command, cancellationToken);
 
-            if (result.Success)
+            switch (result)
             {
-                _logger.LogInformation("Dataset {DatasetId} processed. {Count} records → {Path}",
-                    datasetId, result.RecordsProcessed, result.BronzePath);
-                await messageActions.CompleteMessageAsync(message, cancellationToken);
+                case ProcessDatasetResult.Published published:
+                    _logger.LogInformation("Dataset {DatasetId} processed. {Count} records → {Path}",
+                        datasetId, published.RecordCount, published.SilverRoot);
+                    break;
+                case ProcessDatasetResult.QuarantinedFile quarantined:
+                    _logger.LogWarning("Dataset {DatasetId} quarantined as {ReasonCode}",
+                        datasetId, quarantined.ReasonCode);
+                    break;
+                case ProcessDatasetResult.NoOp noOp:
+                    _logger.LogInformation("Dataset {DatasetId} was a no-op: {Cause}", datasetId, noOp.Cause);
+                    break;
             }
-            else
-            {
-                _logger.LogWarning("Dataset {DatasetId} returned failure: {Error}",
-                    datasetId, result.ErrorMessage);
-                await messageActions.DeadLetterMessageAsync(
-                    message, null, "ProcessingFailed", result.ErrorMessage ?? "Unknown error", cancellationToken);
-            }
+
+            // Every outcome completes the message; failures surface as exceptions (R3.3).
+            await messageActions.CompleteMessageAsync(message, cancellationToken);
         }
         catch (EmptyDatasetException)
         {
