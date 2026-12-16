@@ -22,6 +22,12 @@ namespace DatasetProcessingFunction.Infrastructure.Configuration;
 /// </summary>
 public static class ServiceCollectionExtensions
 {
+    /// <summary>Polly pipeline guarding writes under <c>silver/_state/</c> (R3.10).</summary>
+    public const string StateWritePipeline = "state-write";
+
+    /// <summary>Polly pipeline guarding writes to the <c>quarantine</c> container (R3.2).</summary>
+    public const string QuarantineWritePipeline = "quarantine-write";
+
     /// <summary>
     /// Registers the data-account <see cref="BlobServiceClient"/> (keyed
     /// <see cref="DataStorageKeys.DataStorage"/> — distinct from the schema-registry client; ADR
@@ -74,6 +80,11 @@ public static class ServiceCollectionExtensions
                     .Handle<RequestFailedException>(ex =>
                         ex.Status is 429 or 500 or 503 or 408),
             }));
+
+        // Write pipelines (spec 003): same retry shape as adls-read. 404 and 412 are not transient
+        // (412 is a lost ETag race the caller re-reads) so they are never retried.
+        services.AddResiliencePipeline(StateWritePipeline, pipeline => pipeline.AddWriteRetry());
+        services.AddResiliencePipeline(QuarantineWritePipeline, pipeline => pipeline.AddWriteRetry());
 
         services.AddScoped<IDatasetReader>(sp =>
         {
@@ -177,4 +188,24 @@ public static class ServiceCollectionExtensions
         var validator = new DatasetAvailableEventValidator();
         return services.AddSingleton<IDatasetEventValidator>(validator);
     }
+
+    /// <summary>
+    /// Adds the shared write-retry strategy: 2 retries, exponential backoff with jitter, transient
+    /// failures only (<see cref="IOException"/>, HTTP 408/429/500/503). <paramref name="delay"/>
+    /// exists so tests can run the strategy without waiting; production uses the 2 s default.
+    /// </summary>
+    internal static ResiliencePipelineBuilder AddWriteRetry(
+        this ResiliencePipelineBuilder builder, TimeSpan? delay = null) =>
+        builder.AddRetry(new RetryStrategyOptions
+        {
+            MaxRetryAttempts = 2,
+            Delay = delay ?? TimeSpan.FromSeconds(2),
+            BackoffType = DelayBackoffType.Exponential,
+            UseJitter = true,
+            MaxDelay = TimeSpan.FromSeconds(30),
+            ShouldHandle = new PredicateBuilder()
+                .Handle<IOException>()
+                .Handle<RequestFailedException>(ex => ex.Status is 429 or 500 or 503 or 408),
+        });
 }
+
