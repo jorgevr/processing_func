@@ -1,7 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
 using DatasetProcessingFunction.Application.Interfaces;
-using Json.Schema;
 
 namespace DatasetProcessingFunction.Infrastructure.Contracts;
 
@@ -31,95 +30,33 @@ public sealed class DatasetAvailableEventValidator : IDatasetEventValidator
     internal const string ExpectedSchemaId =
         "https://github.com/jorgevr/anomalIA-app/contracts/dataset-available.v1.json";
 
-    // Parsed exactly once per process: JsonSchema.Net registers a schema's $id in a process-wide
-    // registry, and parsing the same $id twice throws. A `static readonly` cache — not a per-call
-    // or per-instance load — is what guarantees "exactly once" here, independent of how many
-    // DatasetAvailableEventValidator instances DI (or tests) create.
-    //
-    // This is a Lazy<T>, not a bare static field initializer, specifically so the factory runs
-    // inside Lazy<T>.Value — a normal method call — rather than inside the type's static
-    // constructor. A static field initializer compiles into the static constructor, and the CLR
-    // unconditionally wraps any exception thrown there in an opaque TypeInitializationException;
-    // routing the same failure through Lazy<T>.Value instead lets the original, clearly-worded
-    // exception (naming the schema and the cause) propagate unwrapped. Lazy<T>'s default mode
-    // also caches a thrown exception and rethrows the SAME one on every later access — exactly
-    // the "no retry" behaviour this task requires, for free.
-    private static readonly Lazy<JsonSchema> SchemaLazy = new(
-        () => LoadFromEmbeddedResource(typeof(DatasetAvailableEventValidator).Assembly, EmbeddedResourceName));
-
-    public DatasetAvailableEventValidator()
-    {
-        // Eager (R3.7b): force the load+parse+$id check NOW, synchronously, in the constructor —
-        // not whenever Validate() first happens to run. This type has no explicit static
-        // constructor, so the CLR treats it as `beforefieldinit`: constructing an instance that
-        // never reads a static field does NOT guarantee the field's initializer has run (verified
-        // directly — a throwaway repro of exactly this shape never threw). The explicit read below
-        // is what forces it.
-        _ = SchemaLazy.Value;
-    }
-
-    private static JsonSchema Schema => SchemaLazy.Value;
+    private readonly VendoredContractValidator _contract;
 
     /// <summary>
-    /// Loads, parses and sanity-checks the vendored schema from an embedded resource. Exposed
-    /// internally (not private) so tests can exercise the missing/unreadable/invalid-schema
-    /// failure paths directly — with an intentionally wrong resource name against this same real
-    /// assembly, or a throwing stream — without depending on the workspace layout or rebuilding
-    /// the assembly with a broken resource.
+    /// Eager (R3.7b): the vendored schema is loaded, parsed and <c>$id</c>-checked here, in the
+    /// constructor, by the shared <see cref="VendoredContractValidator"/> loader — not whenever
+    /// <see cref="Validate"/> first runs. A missing, unreadable, malformed or mismatched copy throws
+    /// <see cref="InvalidOperationException"/> naming the schema and the cause.
     /// </summary>
-    internal static JsonSchema LoadFromEmbeddedResource(Assembly assembly, string resourceName)
+    public DatasetAvailableEventValidator()
     {
-        using var stream = assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException(
-                $"Vendored contract schema '{resourceName}' is missing: no embedded resource with " +
-                $"that name exists in assembly '{assembly.GetName().Name}'.");
-
-        return LoadFromStream(stream, resourceName);
+        _contract = LoadFromEmbeddedResource(typeof(DatasetAvailableEventValidator).Assembly, EmbeddedResourceName);
     }
 
-    /// <summary>Reads <paramref name="stream"/> fully and parses it, for the same reason as above.</summary>
-    internal static JsonSchema LoadFromStream(Stream stream, string schemaSourceName)
-    {
-        string rawText;
-        try
-        {
-            using var reader = new StreamReader(stream);
-            rawText = reader.ReadToEnd();
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                $"Vendored contract schema '{schemaSourceName}' could not be read: {ex.Message}", ex);
-        }
+    /// <summary>
+    /// Exposed internally so tests can exercise the missing/unreadable/invalid-schema failure paths
+    /// directly, with an intentionally wrong resource name or a throwing stream.
+    /// </summary>
+    internal static VendoredContractValidator LoadFromEmbeddedResource(Assembly assembly, string resourceName) =>
+        VendoredContractValidator.FromEmbeddedResource(assembly, resourceName, ExpectedSchemaId);
 
-        return ParseAndValidate(rawText, schemaSourceName);
-    }
+    /// <summary>Reads <paramref name="stream"/> fully and builds the validator, for the same reason as above.</summary>
+    internal static VendoredContractValidator LoadFromStream(Stream stream, string schemaSourceName) =>
+        VendoredContractValidator.FromStream(stream, schemaSourceName, ExpectedSchemaId);
 
     /// <summary>Parses raw schema text and checks its <c>$id</c>, for the same reason as above.</summary>
-    internal static JsonSchema ParseAndValidate(string rawSchemaText, string schemaSourceName)
-    {
-        JsonSchema schema;
-        try
-        {
-            schema = JsonSchema.FromText(rawSchemaText);
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                $"Vendored contract schema '{schemaSourceName}' is not a valid JSON Schema: {ex.Message}", ex);
-        }
-
-        var actualId = schema.BaseUri?.ToString();
-        if (!string.Equals(actualId, ExpectedSchemaId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Vendored contract schema '{schemaSourceName}' has $id '{actualId}', but this " +
-                $"validator expects '{ExpectedSchemaId}'. The vendored copy may be stale, " +
-                "corrupted, or swapped for the wrong contract.");
-        }
-
-        return schema;
-    }
+    internal static VendoredContractValidator ParseAndValidate(string rawSchemaText, string schemaSourceName) =>
+        new(schemaSourceName, rawSchemaText, ExpectedSchemaId);
 
     public DatasetEventValidationResult Validate(string rawJson)
     {
@@ -133,24 +70,9 @@ public sealed class DatasetAvailableEventValidator : IDatasetEventValidator
         if (!string.Equals(actualType, IDatasetEventValidator.ExpectedType, StringComparison.Ordinal))
             return DatasetEventValidationResult.UnrecognizedType(actualType);
 
-        var results = Schema.Evaluate(document.RootElement, new EvaluationOptions
-        {
-            OutputFormat = OutputFormat.List,
-        });
-
-        if (results.IsValid)
-            return DatasetEventValidationResult.Valid();
-
-        // Root-level (InstanceLocation == "") details only. JsonSchema.Net's List output also
-        // reports leaf "pattern" failures that occur *inside* a correctly-failing `not` branch
-        // (the traceparent $def's allOf/not pair) even when the overall document is valid — those
-        // are internal evaluation noise, not real problems, and every genuine failure is already
-        // named at the root (e.g. "properties: ... [\"traceparent\"]" / "required: ... [\"dataschema\"]").
-        var errors = (results.Details ?? [])
-            .Where(d => d.Errors is { Count: > 0 } && d.InstanceLocation.ToString().Length == 0)
-            .SelectMany(d => d.Errors!.Select(e => $"{e.Key}: {e.Value}"))
-            .ToList();
-
-        return DatasetEventValidationResult.Invalid(errors);
+        var result = _contract.Validate(rawJson);
+        return result.IsValid
+            ? DatasetEventValidationResult.Valid()
+            : DatasetEventValidationResult.Invalid(result.Errors);
     }
 }

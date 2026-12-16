@@ -1,14 +1,34 @@
 namespace DatasetProcessingFunction.Application.Commands;
 
-public sealed record ProcessDatasetResult(
-    bool Success,
-    int RecordsProcessed,
-    Uri? BronzePath,
-    string? ErrorMessage)
+/// <summary>Why a message ended without doing any work (spec 003 data-model).</summary>
+public enum NoOpCause
 {
-    public static ProcessDatasetResult Ok(int recordsProcessed, Uri bronzePath) =>
-        new(true, recordsProcessed, bronzePath, null);
+    DuplicateEvent,
+    UnchangedContent,
+    SupersededVersion,
+}
 
-    public static ProcessDatasetResult Fail(string errorMessage) =>
-        new(false, 0, null, errorMessage);
+/// <summary>
+/// Outcome of <see cref="ProcessDatasetCommand"/>: <see cref="Published"/>,
+/// <see cref="QuarantinedFile"/> or <see cref="NoOp"/>. The function completes the message for
+/// every outcome; failures are exceptions, not results (R3.3).
+/// </summary>
+public abstract record ProcessDatasetResult
+{
+    private ProcessDatasetResult()
+    {
+    }
+
+    /// <summary>Silver written (possibly zero rows) and the downstream event published.</summary>
+    public sealed record Published(int RecordCount, Uri SilverRoot, Uri? QualityUri = null) : ProcessDatasetResult;
+
+    /// <summary>The whole file was unusable and went to quarantine; no downstream event.</summary>
+    public sealed record QuarantinedFile(string ReasonCode) : ProcessDatasetResult;
+
+    /// <summary>Nothing was written, for the stated <paramref name="Cause"/>.</summary>
+    public sealed record NoOp(NoOpCause Cause) : ProcessDatasetResult;
+
+    /// <summary>Transitional factory for a successful run; the handler adopts the full shape in later tasks.</summary>
+    public static ProcessDatasetResult Ok(int recordsProcessed, Uri silverRoot) =>
+        new Published(recordsProcessed, silverRoot);
 }

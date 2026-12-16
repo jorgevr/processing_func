@@ -122,25 +122,38 @@ public sealed class ProcessDatasetFunction
             storagePath,
             evt.SourceVendor,
             evt.SchemaVersion,
-            correlationId);
+            correlationId,
+            evt.Id,
+            evt.TraceParent,
+            evt.IngestionTimestamp,
+            evt.MappingVersion,
+            evt.Data.SourceUrl,
+            evt.Data.Version,
+            evt.Data.FileHash,
+            evt.Data.SiteId,
+            evt.Data.Category);
 
         try
         {
             var result = await _mediator.Send(command, cancellationToken);
 
-            if (result.Success)
+            switch (result)
             {
-                _logger.LogInformation("Dataset {DatasetId} processed. {Count} records → {Path}",
-                    datasetId, result.RecordsProcessed, result.BronzePath);
-                await messageActions.CompleteMessageAsync(message, cancellationToken);
+                case ProcessDatasetResult.Published published:
+                    _logger.LogInformation("Dataset {DatasetId} processed. {Count} records → {Path}",
+                        datasetId, published.RecordCount, published.SilverRoot);
+                    break;
+                case ProcessDatasetResult.QuarantinedFile quarantined:
+                    _logger.LogWarning("Dataset {DatasetId} quarantined as {ReasonCode}",
+                        datasetId, quarantined.ReasonCode);
+                    break;
+                case ProcessDatasetResult.NoOp noOp:
+                    _logger.LogInformation("Dataset {DatasetId} was a no-op: {Cause}", datasetId, noOp.Cause);
+                    break;
             }
-            else
-            {
-                _logger.LogWarning("Dataset {DatasetId} returned failure: {Error}",
-                    datasetId, result.ErrorMessage);
-                await messageActions.DeadLetterMessageAsync(
-                    message, null, "ProcessingFailed", result.ErrorMessage ?? "Unknown error", cancellationToken);
-            }
+
+            // Every outcome completes the message; failures surface as exceptions (R3.3).
+            await messageActions.CompleteMessageAsync(message, cancellationToken);
         }
         catch (EmptyDatasetException)
         {
@@ -242,6 +255,10 @@ public sealed class ProcessDatasetFunction
 // CloudEvents envelope — top-level fields use snake_case as published by the ingestion boundary
 public sealed record DatasetAvailableEvent
 {
+    [JsonPropertyName("id")] public string Id { get; init; } = "";
+    [JsonPropertyName("traceparent")] public string TraceParent { get; init; } = "";
+    [JsonPropertyName("ingestion_timestamp")] public DateTimeOffset IngestionTimestamp { get; init; }
+    [JsonPropertyName("mapping_version")] public string MappingVersion { get; init; } = "";
     [JsonPropertyName("source_vendor")] public string SourceVendor { get; init; } = "";
     [JsonPropertyName("schema_version")] public string SchemaVersion { get; init; } = "";
     [JsonPropertyName("correlation_id")] public string? CorrelationId { get; init; }
@@ -253,4 +270,7 @@ public sealed record DatasetAvailableEventData
     [JsonPropertyName("site_id")] public long SiteId { get; init; }
     [JsonPropertyName("category")] public string Category { get; init; } = "";
     [JsonPropertyName("storage_path")] public string StoragePath { get; init; } = "";
+    [JsonPropertyName("version")] public long Version { get; init; }
+    [JsonPropertyName("file_hash")] public string FileHash { get; init; } = "";
+    [JsonPropertyName("source_url")] public string SourceUrl { get; init; } = "";
 }

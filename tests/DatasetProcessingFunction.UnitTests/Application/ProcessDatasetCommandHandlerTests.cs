@@ -27,7 +27,7 @@ public sealed class ProcessDatasetCommandHandlerTests
             new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
             NullLogger<ProcessDatasetCommandHandler>.Instance);
 
-    private static ProcessDatasetCommand BuildCommand() => new(
+    private static ProcessDatasetCommand BuildCommand() => TestCommands.Create(
         "vendor-abc-20260315-001",
         new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/data.csv"),
         "vendor-abc",
@@ -66,7 +66,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
-        result.Success.Should().BeTrue();
+        result.Should().BeOfType<ProcessDatasetResult.Published>();
         _writerMock.Verify(w => w.WriteAsync(
             It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
             It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
@@ -240,7 +240,7 @@ public sealed class ProcessDatasetCommandHandlerTests
                 It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
 
-        var command = new ProcessDatasetCommand(
+        var command = TestCommands.Create(
             "vendor-abc-20260315-001",
             new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/data.csv"),
             "vendor-abc", "v2", guidCorrelationId);
@@ -256,7 +256,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         var result = await BuildHandler().Handle(command, CancellationToken.None);
 
-        result.Success.Should().BeTrue("processing should succeed regardless of CorrelationId format");
+        result.Should().BeOfType<ProcessDatasetResult.Published>("processing should succeed regardless of CorrelationId format");
         rootSpan.Should().NotBeNull();
         rootSpan!.Tags.Should().Contain(t => t.Key == "correlation_id" && t.Value == guidCorrelationId);
     }
