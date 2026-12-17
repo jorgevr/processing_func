@@ -181,4 +181,44 @@ public sealed class SchemaTransformerTests
 
         result.Should().OnlyContain(r => r.IngestionTime == Ingested);
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Transform_BlankNumericCell_YieldsNull_NeverZero(string blank)
+    {
+        var records = new List<RawRecord>
+        {
+            BuildRecord(1, new Dictionary<string, string>
+            {
+                ["ts"] = "2026-03-15T10:00:00Z",
+                ["sid"] = "site-1",
+                ["pwr_kw"] = blank
+            })
+        };
+
+        var result = new SchemaTransformer().Transform(records, BuildMapping(), Ingested);
+
+        result[0].Fields.GetValueOrDefault("power_w").Should().BeNull();
+        result[0].Fields.Values.Should().NotContain(0m);
+        result[0].Fields.Should().ContainKey("site_id");
+    }
+
+    [Fact]
+    public void Transform_ZeroNumericCell_StaysZero()
+    {
+        var records = new List<RawRecord>
+        {
+            BuildRecord(1, new Dictionary<string, string>
+            {
+                ["ts"] = "2026-03-15T10:00:00Z",
+                ["sid"] = "site-1",
+                ["pwr_kw"] = "0"
+            })
+        };
+
+        var result = new SchemaTransformer().Transform(records, BuildMapping(), Ingested);
+
+        result[0].Fields["power_w"].Should().Be(0m);
+    }
 }

@@ -1,8 +1,13 @@
 using DatasetProcessingFunction.Domain.Enums;
+using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.ValueObjects;
 
 namespace DatasetProcessingFunction.Domain.Aggregates;
 
+/// <summary>
+/// One processing run. Owns the row-count invariant (FR-023): <see cref="RecordReconciled"/> is the
+/// only way past validation, so no output is recorded for a run whose counts do not add up.
+/// </summary>
 public sealed class DatasetProcessingJob
 {
     public DatasetId Id { get; }
@@ -13,7 +18,8 @@ public sealed class DatasetProcessingJob
     public IReadOnlyList<RawRecord> RawRecords { get; private set; } = Array.Empty<RawRecord>();
     public IReadOnlyList<CanonicalRecord> CanonicalRecords { get; private set; } = Array.Empty<CanonicalRecord>();
     public ValidationResult? ValidationResult { get; private set; }
-    public Uri? BronzePath { get; private set; }
+    public Reconciliation? Reconciliation { get; private set; }
+    public Uri? SilverPath { get; private set; }
 
     public DatasetProcessingJob(DatasetId id, string vendorId, string schemaVersion, Uri storagePath)
     {
@@ -32,14 +38,29 @@ public sealed class DatasetProcessingJob
         Transition(ProcessingStatus.Validating);
     }
 
+    /// <summary>
+    /// Takes the partitioned result. A file-level rejection ends the run as
+    /// <see cref="ProcessingStatus.FileQuarantined"/>; otherwise the run awaits reconciliation.
+    /// </summary>
     public void RecordValidated(ValidationResult result)
     {
         ValidationResult = result ?? throw new ArgumentNullException(nameof(result));
-        if (!result.IsSuccess)
+        Transition(result.FileRejection is not null ? ProcessingStatus.FileQuarantined : ProcessingStatus.Reconciling);
+    }
+
+    /// <exception cref="InvariantViolationException">
+    /// The counts do not add up; the job is left <see cref="ProcessingStatus.Failed"/> with no output recorded.
+    /// </exception>
+    public void RecordReconciled(Reconciliation reconciliation)
+    {
+        ArgumentNullException.ThrowIfNull(reconciliation);
+        if (!reconciliation.Holds)
         {
             Status = ProcessingStatus.Failed;
-            return;
+            reconciliation.EnsureHolds();
         }
+
+        Reconciliation = reconciliation;
         Transition(ProcessingStatus.Transforming);
     }
 
@@ -49,9 +70,9 @@ public sealed class DatasetProcessingJob
         Transition(ProcessingStatus.Writing);
     }
 
-    public void RecordWritten(Uri bronzePath)
+    public void RecordWritten(Uri silverPath)
     {
-        BronzePath = bronzePath ?? throw new ArgumentNullException(nameof(bronzePath));
+        SilverPath = silverPath ?? throw new ArgumentNullException(nameof(silverPath));
         Transition(ProcessingStatus.Completed);
     }
 
