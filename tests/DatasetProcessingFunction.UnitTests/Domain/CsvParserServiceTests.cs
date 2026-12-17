@@ -94,6 +94,16 @@ public sealed class CsvParserServiceTests
         ex.Message.Should().Contain(ex.InnerException!.Message);
     }
 
+    [Fact]
+    public async Task ParseAsync_ZeroByteFile_ThrowsEmptyDatasetException()
+    {
+        using var stream = new MemoryStream();
+
+        var act = async () => await _sut.ParseAsync(stream, ',', CancellationToken.None).ToListAsync();
+
+        await act.Should().ThrowAsync<EmptyDatasetException>();
+    }
+
     private static MemoryStream CreateUtf8Stream(string content)
     {
         var bytes = Encoding.UTF8.GetBytes(content);

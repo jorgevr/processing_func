@@ -34,8 +34,9 @@ public sealed class CsvParserService
         using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: false);
         using var csvReader = new CsvReader(reader, config);
 
+        // R3.3: a zero-byte file has no header and no rows — it is empty, not an empty result set.
         if (!await ReadStructuredAsync(csvReader, static r => r.ReadAsync()))
-            yield break;
+            throw new EmptyDatasetException();
 
         await ReadStructuredAsync(csvReader, static r => { r.ReadHeader(); return Task.FromResult(true); });
         var headers = csvReader.HeaderRecord ?? Array.Empty<string>();

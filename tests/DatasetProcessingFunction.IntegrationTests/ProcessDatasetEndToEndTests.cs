@@ -155,7 +155,7 @@ public sealed class ProcessDatasetEndToEndTests
     }
 
     [Fact]
-    public async Task EmptyDataset_ThrowsEmptyDatasetException_NoSilverWrite()
+    public async Task EmptyDataset_IsQuarantinedAsFile_NoSilverWrite()
     {
         var csvBytes = await File.ReadAllBytesAsync(
             Path.Combine(FixturesDir, "vendor-abc-v2-empty.csv"));
@@ -172,7 +172,7 @@ public sealed class ProcessDatasetEndToEndTests
         var mediatorMock = new Mock<MediatR.IMediator>();
         var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
 
-        var act = async () => await handler.Handle(
+        var result = await handler.Handle(
             TestCommands.Create(
                 "vendor-abc-20260315-004",
                 new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/empty.csv"),
@@ -180,7 +180,7 @@ public sealed class ProcessDatasetEndToEndTests
                 "00-abc123-empty-01"),
             CancellationToken.None);
 
-        await act.Should().ThrowAsync<EmptyDatasetException>();
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("EMPTY_DATASET"));
 
         writerMock.Verify(w => w.WriteAsync(
             It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
