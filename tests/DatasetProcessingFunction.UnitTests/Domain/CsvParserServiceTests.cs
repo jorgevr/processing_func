@@ -79,6 +79,21 @@ public sealed class CsvParserServiceTests
         await act.Should().ThrowAsync<EmptyDatasetException>();
     }
 
+    [Fact]
+    public async Task ParseAsync_StructurallyBrokenCsv_ThrowsUnparseableCsvExceptionCarryingUnderlyingMessage()
+    {
+        // An unterminated quoted field is a structural failure: the rest of the file would be swallowed into one field.
+        var csv = "timestamp,site_id\n2026-03-15T10:00:00Z,\"site-1\n";
+        using var stream = CreateUtf8Stream(csv);
+
+        var act = async () => await _sut.ParseAsync(stream, ',', CancellationToken.None).ToListAsync();
+
+        var ex = (await act.Should().ThrowAsync<UnparseableCsvException>()).Which;
+        ex.Message.Should().NotBeNullOrWhiteSpace();
+        ex.InnerException.Should().NotBeNull();
+        ex.Message.Should().Contain(ex.InnerException!.Message);
+    }
+
     private static MemoryStream CreateUtf8Stream(string content)
     {
         var bytes = Encoding.UTF8.GetBytes(content);

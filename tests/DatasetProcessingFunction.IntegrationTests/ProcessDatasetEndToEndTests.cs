@@ -43,7 +43,7 @@ public sealed class ProcessDatasetEndToEndTests
     {
         var metricsEmitterMock = new Mock<IProcessingMetricsEmitter>();
         return new ProcessDatasetCommandHandler(
-            readerMock.Object, writerMock.Object, registryMock.Object,
+            readerMock.Object, writerMock.Object, new Mock<IQuarantineWriter>().Object, registryMock.Object,
             mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
             new DataQualityValidator(), new RecordEnricher(), metricsEmitterMock.Object,
             NullLogger<ProcessDatasetCommandHandler>.Instance);
