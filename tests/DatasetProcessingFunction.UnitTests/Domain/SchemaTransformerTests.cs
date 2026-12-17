@@ -22,6 +22,8 @@ public sealed class SchemaTransformerTests
         RequiredFields = ["ts", "sid"]
     };
 
+    private static readonly DateTimeOffset Ingested = new(2026, 3, 15, 10, 0, 0, TimeSpan.Zero);
+
     private static RawRecord BuildRecord(int rowIndex, Dictionary<string, string> fields) =>
         new(rowIndex, fields);
 
@@ -39,7 +41,7 @@ public sealed class SchemaTransformerTests
             })
         };
 
-        var result = new SchemaTransformer().Transform(records, mapping);
+        var result = new SchemaTransformer().Transform(records, mapping, Ingested);
 
         result.Should().HaveCount(1);
         result[0].Fields.Should().ContainKey("power_w");
@@ -60,7 +62,7 @@ public sealed class SchemaTransformerTests
             })
         };
 
-        var result = new SchemaTransformer().Transform(records, mapping);
+        var result = new SchemaTransformer().Transform(records, mapping, Ingested);
 
         result[0].Timestamp.Offset.Should().Be(TimeSpan.Zero);
     }
@@ -79,7 +81,7 @@ public sealed class SchemaTransformerTests
             })
         };
 
-        var result = new SchemaTransformer().Transform(records, mapping);
+        var result = new SchemaTransformer().Transform(records, mapping, Ingested);
 
         ((decimal)result[0].Fields["power_w"]).Should().Be(10500m);
     }
@@ -100,7 +102,7 @@ public sealed class SchemaTransformerTests
             })
         };
 
-        var result = new SchemaTransformer().Transform(records, mapping);
+        var result = new SchemaTransformer().Transform(records, mapping, Ingested);
 
         result[0].Fields.Should().ContainKey("dc_current_string_01");
         result[0].Fields["dc_current_string_01"].Should().Be("3.75");
@@ -123,7 +125,7 @@ public sealed class SchemaTransformerTests
             })
         };
 
-        var result = new SchemaTransformer().Transform(records, mapping);
+        var result = new SchemaTransformer().Transform(records, mapping, Ingested);
 
         result[0].Fields.Should().NotContainKey("dc_current_string_01");
     }
@@ -142,9 +144,41 @@ public sealed class SchemaTransformerTests
             })
         };
 
-        var result = new SchemaTransformer().Transform(records, mapping);
+        var result = new SchemaTransformer().Transform(records, mapping, Ingested);
 
         result[0].SiteId.Should().Be("site-abc");
-        result[0].IngestionTime.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(5));
+        result[0].IngestionTime.Should().Be(Ingested, "ingestion_time comes from the event, not the clock");
+    }
+
+    [Fact]
+    public void Transform_UnparseableTimestamp_Throws_InsteadOfUsingTheClock()
+    {
+        var records = new List<RawRecord>
+        {
+            BuildRecord(1, new Dictionary<string, string>
+            {
+                ["ts"] = "not-a-date",
+                ["sid"] = "site-1",
+                ["pwr_kw"] = "1.0"
+            })
+        };
+
+        var act = () => new SchemaTransformer().Transform(records, BuildMapping(), Ingested);
+
+        act.Should().Throw<FormatException>();
+    }
+
+    [Fact]
+    public void Transform_IngestionTimeIsTheSuppliedValue_ForEveryRow()
+    {
+        var records = new List<RawRecord>
+        {
+            BuildRecord(1, new Dictionary<string, string> { ["ts"] = "2026-03-15T10:00:00Z", ["sid"] = "a", ["pwr_kw"] = "1" }),
+            BuildRecord(2, new Dictionary<string, string> { ["ts"] = "2026-03-16T10:00:00Z", ["sid"] = "a", ["pwr_kw"] = "1" }),
+        };
+
+        var result = new SchemaTransformer().Transform(records, BuildMapping(), Ingested);
+
+        result.Should().OnlyContain(r => r.IngestionTime == Ingested);
     }
 }

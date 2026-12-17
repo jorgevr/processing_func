@@ -20,6 +20,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
     private readonly SchemaTransformer _transformer;
     private readonly DataQualityValidator _validator;
     private readonly RecordEnricher _enricher;
+    private readonly DataDatePartitioner _partitioner = new();
     private readonly IProcessingMetricsEmitter _metricsEmitter;
     private readonly ILogger<ProcessDatasetCommandHandler> _logger;
 
@@ -99,35 +100,42 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             if (!validationResult.IsSuccess)
                 throw new DatasetValidationException(request.DatasetId, validationResult);
 
-            // 5. Transform + Enrich
-            IReadOnlyList<CanonicalRecord> canonicalRecords;
+            // 5. Transform + Enrich — ingestion_time is the event's, never the clock (research D6)
+            IReadOnlyList<DataDatePartition> partitions;
+            var recordCount = 0;
             using (var transformActivity = DatasetActivitySource.Source.StartActivity("dataset.transform"))
             {
                 transformActivity?.SetTag("dataset_id", request.DatasetId);
-                var ingestionTime = DateTimeOffset.UtcNow;
-                var transformed = _transformer.Transform(rawRecords, mapping);
-                canonicalRecords = transformed
-                    .Select(r => _enricher.Enrich(r, request.DatasetId, request.SchemaVersion, ingestionTime))
+                var transformed = _transformer.Transform(rawRecords, mapping, request.IngestionTimestamp);
+                var enriched = transformed
+                    .Select((r, i) => (
+                        RowIndex: rawRecords[i].RowIndex,
+                        Record: _enricher.Enrich(r, request.DatasetId, request.SchemaVersion, request.IngestionTimestamp)))
                     .ToList();
-                transformActivity?.SetTag("record_count", canonicalRecords.Count);
+                recordCount = enriched.Count;
+                partitions = _partitioner.Partition(enriched);
+                transformActivity?.SetTag("record_count", recordCount);
+                transformActivity?.SetTag("partition_count", partitions.Count);
             }
 
-            // 6. Write Silver (ADR 0001) — mapping passed explicitly so writer builds schema dynamically (FR-017b)
+            // 6. Write Silver by data date (ADR 0001, R3.5) — mapping passed explicitly so the writer
+            // builds the schema dynamically (FR-017b). previousPartitions stays empty until T076.
             Uri silverPath;
             using (var writeActivity = DatasetActivitySource.Source.StartActivity("dataset.silver.write"))
             {
                 writeActivity?.SetTag("dataset_id", request.DatasetId);
-                var date = DateOnly.FromDateTime(DateTime.UtcNow);
-                silverPath = await _writer.WriteAsync(
-                    new DatasetId(request.DatasetId), date, canonicalRecords, mapping, cancellationToken);
+                var source = new SourceIdentity(request.SiteId, request.Category, request.SourceUrl, request.VendorId);
+                var written = await _writer.WriteAsync(source, partitions, [], mapping, cancellationToken);
+                silverPath = written.RootUri;
                 writeActivity?.SetTag("silver_path", silverPath.ToString());
+                writeActivity?.SetTag("partition_count", written.Partitions.Count);
             }
 
             // 7. Publish downstream notification
             await _mediator.Publish(
                 new DatasetBronzeAvailableNotification(
                     request.DatasetId,
-                    canonicalRecords.Count,
+                    recordCount,
                     silverPath,
                     request.SchemaVersion,
                     request.CorrelationId,
@@ -139,13 +147,13 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             // 8. Emit metrics (FR-021) — must be from the handler, not only the function entry point
             _metricsEmitter.Emit(new ProcessingMetrics(
                 request.DatasetId,
-                RecordsProcessed: canonicalRecords.Count,
+                RecordsProcessed: recordCount,
                 ValidationPassCount: validationResult.PassCount,
                 ValidationFailCount: validationResult.FailCount,
                 ProcessingDurationMs: sw.ElapsedMilliseconds,
                 BronzePath: silverPath));
 
-            return ProcessDatasetResult.Ok(canonicalRecords.Count, silverPath);
+            return ProcessDatasetResult.Ok(recordCount, silverPath);
         }
         catch (DatasetValidationException)
         {

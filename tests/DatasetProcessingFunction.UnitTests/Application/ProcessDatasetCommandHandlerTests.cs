@@ -60,16 +60,14 @@ public sealed class ProcessDatasetCommandHandlerTests
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
 
         var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
         result.Should().BeOfType<ProcessDatasetResult.Published>();
         _writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -83,9 +81,8 @@ public sealed class ProcessDatasetCommandHandlerTests
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
 
         await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
@@ -104,9 +101,8 @@ public sealed class ProcessDatasetCommandHandlerTests
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
 
         await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
@@ -128,8 +124,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         await act.Should().ThrowAsync<DatasetProcessingFunction.Domain.Exceptions.UnknownSchemaException>();
         _writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
         _metricsEmitterMock.Verify(m => m.Emit(It.IsAny<ProcessingMetrics>()), Times.Never);
     }
 
@@ -144,9 +139,8 @@ public sealed class ProcessDatasetCommandHandlerTests
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
 
         var recordedSpans = new List<string>();
         using var listener = new ActivityListener
@@ -177,9 +171,8 @@ public sealed class ProcessDatasetCommandHandlerTests
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
 
         Activity? rootSpan = null;
         using var listener = new ActivityListener
@@ -208,16 +201,14 @@ public sealed class ProcessDatasetCommandHandlerTests
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
 
         await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
         // Verify WriteAsync was called with the same mapping object returned from the registry (FR-017b)
         _writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(),
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(),
             mapping,
             It.IsAny<CancellationToken>()), Times.Once);
     }
@@ -236,9 +227,8 @@ public sealed class ProcessDatasetCommandHandlerTests
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
 
         var command = TestCommands.Create(
             "vendor-abc-20260315-001",
@@ -278,8 +268,49 @@ public sealed class ProcessDatasetCommandHandlerTests
         exception.Which.ValidationResult.FailCount.Should().BeGreaterThan(0);
         exception.Which.ValidationResult.IsSuccess.Should().BeFalse();
         _writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
         _metricsEmitterMock.Verify(m => m.Emit(It.IsAny<ProcessingMetrics>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Handle_TwoDateFixture_YieldsExactlyTwoPartitions_AndRerunChangesNothing()
+    {
+        var csvBytes = System.Text.Encoding.UTF8.GetBytes(
+            "ts,sid,pwr_kw\n" +
+            "2026-03-15T23:59:59Z,site-1,1.0\n" +
+            "2026-03-16T00:00:00Z,site-1,2.0\n" +
+            "2026-03-16T00:05:00Z,site-1,3.0\n");
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(csvBytes));
+
+        var calls = new List<(SourceIdentity Source, IReadOnlyList<DataDatePartition> Parts, IReadOnlyList<DateOnly> Previous)>();
+        _writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(),
+                It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .Callback((SourceIdentity s, IReadOnlyList<DataDatePartition> p, IReadOnlyList<DateOnly> prev, VendorSchemaMapping _, CancellationToken _) =>
+                calls.Add((s, p, prev)))
+            .ReturnsAsync((SourceIdentity s, IReadOnlyList<DataDatePartition> p, IReadOnlyList<DateOnly> _, VendorSchemaMapping _, CancellationToken _) =>
+                new SilverWriteResult(new Uri($"https://x/silver/{s.DatasetId}/"), p.Select(x => x.Date).ToList(), p.Sum(x => x.Records.Count)));
+
+        var first = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+        var second = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        calls.Should().HaveCount(2);
+        foreach (var c in calls)
+        {
+            c.Parts.Select(p => p.Date).Should().Equal(new DateOnly(2026, 3, 15), new DateOnly(2026, 3, 16));
+            c.Parts.Select(p => p.Records.Count).Should().Equal(1, 2);
+            c.Previous.Should().BeEmpty("previousPartitions stays empty until T076");
+            c.Source.DatasetId.Should().Be("9068_ac_power");
+            c.Source.SourceObjectId.Should().Be(new SourceIdentity(9068, "ac_power",
+                BuildCommand().SourceUrl, "").SourceObjectId);
+            c.Parts.SelectMany(p => p.Records).Should().OnlyContain(r => r.IngestionTime == BuildCommand().IngestionTimestamp);
+        }
+        calls[0].Parts.Select(p => (p.Date, p.Records.Count))
+            .Should().Equal(calls[1].Parts.Select(p => (p.Date, p.Records.Count)));
+        first.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(3);
+        second.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(3);
     }
 }

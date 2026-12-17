@@ -67,14 +67,15 @@ public sealed class AzuriteRoundTripTests
         var writer = new SilverWriter(serviceClient, Container, NullLogger<SilverWriter>.Instance);
         var reader = new AdlsDatasetReader(serviceClient, pipelineProvider, NullLogger<AdlsDatasetReader>.Instance);
 
-        var datasetId = new DatasetId(datasetIdValue);
+        var source = new SourceIdentity(9068, "ac_power", $"https://example.org/{datasetIdValue}.csv", "PVDAQ");
         var date = new DateOnly(2026, 10, 1);
 
-        var knownBlobPath = $"{datasetIdValue}/{date:yyyy-MM-dd}/data.parquet";
+        var knownBlobPath = $"{source.DatasetId}/{date:yyyy-MM-dd}/{source.SourceObjectId}.parquet";
         try
         {
-            var writtenUri = await writer.WriteAsync(
-                datasetId, date, [MakeRecord()], BuildMapping(), CancellationToken.None);
+            var written = await writer.WriteAsync(
+                source, [new DataDatePartition(date, [MakeRecord()])], [], BuildMapping(), CancellationToken.None);
+            var writtenUri = new Uri(written.RootUri, $"{date:yyyy-MM-dd}/{source.SourceObjectId}.parquet");
 
             // Independent ground truth: fetched via the blob path the test itself expects
             // WriteAsync to have used (computed from datasetIdValue/date, not from writtenUri),
