@@ -5,7 +5,8 @@ namespace DatasetProcessingFunction.Application.Interfaces;
 
 /// <summary>
 /// Outcome of a silver write: the blob URI of the <c>{dataset_id}/</c> prefix (the contract's
-/// partition root), the data dates written, and the total rows written.
+/// partition root, always ending in <c>/</c> so relative blob paths resolve beneath it), the data
+/// dates written, and the total rows written.
 /// </summary>
 public sealed record SilverWriteResult(Uri RootUri, IReadOnlyList<DateOnly> Partitions, int RecordCount);
 

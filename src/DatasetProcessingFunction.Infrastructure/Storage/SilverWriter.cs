@@ -66,11 +66,19 @@ public sealed class SilverWriter : ISilverWriter
                 DeleteSnapshotsOption.IncludeSnapshots, conditions: null, cancellationToken);
         }
 
-        // The published root is the SDK's own URI for the dataset prefix — never hand-built.
-        var rootUri = containerClient.GetBlobClient($"{source.DatasetId}/").Uri;
+        // The published root is the SDK's own URI for the dataset prefix. The SDK drops the trailing
+        // slash, which would make relative resolution replace the dataset segment, so add exactly one.
+        var rootUri = WithTrailingSlash(containerClient.GetBlobClient($"{source.DatasetId}/").Uri);
         _logger.LogInformation("Silver write complete: {Uri} ({Partitions} partitions, {Count} records)",
             rootUri, written.Count, total);
         return new SilverWriteResult(rootUri, written, total);
+    }
+
+    private static Uri WithTrailingSlash(Uri uri)
+    {
+        if (uri.AbsolutePath.EndsWith('/')) return uri;
+        var builder = new UriBuilder(uri) { Path = uri.AbsolutePath + "/" };
+        return builder.Uri;
     }
 
     private static string ObjectName(SourceIdentity source, DateOnly date) =>

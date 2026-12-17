@@ -48,15 +48,17 @@ public sealed class AzuriteRoundTripTests
     public Task WriteAsync_ThenReadAsync_PlainPath_ReturnsIdenticalBytes() =>
         AssertRoundTrip($"t6-plain-{Guid.NewGuid():N}");
 
+    // The special characters go into the category so they land in the blob path ({site}_{category}/...).
+
     [IntegrationFact(DisplayName = "Azurite round trip: '=' in the path (percent-encoded %3D)")]
     public Task WriteAsync_ThenReadAsync_EqualsSignInPath_ReturnsIdenticalBytes() =>
-        AssertRoundTrip($"t6=eq={Guid.NewGuid():N}");
+        AssertRoundTrip($"ac=power-{Guid.NewGuid():N}");
 
     [IntegrationFact(DisplayName = "Azurite round trip: a space in the path (percent-encoded %20)")]
     public Task WriteAsync_ThenReadAsync_SpaceInPath_ReturnsIdenticalBytes() =>
-        AssertRoundTrip($"t6 space {Guid.NewGuid():N}");
+        AssertRoundTrip($"ac power {Guid.NewGuid():N}");
 
-    private static async Task AssertRoundTrip(string datasetIdValue)
+    private static async Task AssertRoundTrip(string category)
     {
         var serviceClient = BuildBlobServiceClient();
         await serviceClient.GetBlobContainerClient(Container).CreateIfNotExistsAsync();
@@ -67,7 +69,7 @@ public sealed class AzuriteRoundTripTests
         var writer = new SilverWriter(serviceClient, Container, NullLogger<SilverWriter>.Instance);
         var reader = new AdlsDatasetReader(serviceClient, pipelineProvider, NullLogger<AdlsDatasetReader>.Instance);
 
-        var source = new SourceIdentity(9068, "ac_power", $"https://example.org/{datasetIdValue}.csv", "PVDAQ");
+        var source = new SourceIdentity(9068, category, $"https://example.org/{Guid.NewGuid():N}.csv", "PVDAQ");
         var date = new DateOnly(2026, 10, 1);
 
         var knownBlobPath = $"{source.DatasetId}/{date:yyyy-MM-dd}/{source.SourceObjectId}.parquet";
@@ -78,7 +80,7 @@ public sealed class AzuriteRoundTripTests
             var writtenUri = new Uri(written.RootUri, $"{date:yyyy-MM-dd}/{source.SourceObjectId}.parquet");
 
             // Independent ground truth: fetched via the blob path the test itself expects
-            // WriteAsync to have used (computed from datasetIdValue/date, not from writtenUri),
+            // WriteAsync to have used (computed from DatasetId/date/SourceObjectId, not from writtenUri),
             // authenticated the same way as the writer/reader — bypassing BOTH SilverWriter's and
             // AdlsDatasetReader's own URI/path resolution.
             var independentDownload = await serviceClient.GetBlobContainerClient(Container)

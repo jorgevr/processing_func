@@ -196,7 +196,8 @@ public sealed class SilverWriterTests
         containerMock.Setup(c => c.GetBlobClient(It.IsAny<string>())).Returns((string name) =>
         {
             var blob = new Mock<BlobClient>();
-            blob.SetupGet(b => b.Uri).Returns(new Uri($"{ContainerUri}/{name}"));
+            // Mirrors the real SDK, whose BlobUriBuilder drops a trailing slash from the blob name.
+            blob.SetupGet(b => b.Uri).Returns(new Uri($"{ContainerUri}/{name.TrimEnd('/')}"));
             blob.Setup(b => b.UploadAsync(It.IsAny<Stream>(), true, It.IsAny<CancellationToken>()))
                 .Returns((Stream s, bool _, CancellationToken _) =>
                 {
@@ -220,6 +221,19 @@ public sealed class SilverWriterTests
     private static Task<SilverWriteResult> Write(
         SilverWriter w, SourceIdentity src, IReadOnlyList<DataDatePartition> parts, params DateOnly[] previous) =>
         w.WriteAsync(src, parts, previous, BuildMapping(), CancellationToken.None);
+
+    [Fact]
+    public async Task WriteAsync_RootUri_EndsWithSlashAndResolvesRelativeBlobPath()
+    {
+        var (writer, _) = NewWriter();
+        var src = Source();
+
+        var result = await Write(writer, src, [Part(D15, Rec(new(2026, 3, 15, 8, 0, 0, TimeSpan.Zero)))]);
+
+        result.RootUri.AbsoluteUri.Should().EndWith("/");
+        var resolved = new Uri(result.RootUri, $"2026-03-15/{src.SourceObjectId}.parquet");
+        resolved.Should().Be(new Uri($"{ContainerUri}/9068_ac_power/2026-03-15/{src.SourceObjectId}.parquet"));
+    }
 
     [Fact]
     public async Task WriteAsync_ObjectName_IsDatasetDateSourceObjectId()
