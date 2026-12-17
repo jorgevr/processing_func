@@ -155,29 +155,6 @@ public sealed class ProcessDatasetFunction
             // Every outcome completes the message; failures surface as exceptions (R3.3).
             await messageActions.CompleteMessageAsync(message, cancellationToken);
         }
-        catch (EmptyDatasetException)
-        {
-            _logger.LogWarning("Dataset {DatasetId} contains no data rows — dead-lettering as EmptyDataset",
-                datasetId);
-            await messageActions.DeadLetterMessageAsync(
-                message, null, "EmptyDataset",
-                JsonSerializer.Serialize(new { error_type = "EmptyDataset", dataset_id = datasetId }),
-                cancellationToken);
-        }
-        catch (UnsupportedEncodingException uex)
-        {
-            _logger.LogWarning("Dataset {DatasetId} has unsupported encoding {Encoding} — dead-lettering",
-                datasetId, uex.DetectedEncoding);
-            await messageActions.DeadLetterMessageAsync(
-                message, null, "UnsupportedEncoding",
-                JsonSerializer.Serialize(new
-                {
-                    error_type = "UnsupportedEncoding",
-                    dataset_id = datasetId,
-                    detected_encoding = uex.DetectedEncoding
-                }),
-                cancellationToken);
-        }
         catch (DatasetValidationException vex)
         {
             _logger.LogWarning("Dataset {DatasetId} failed validation: {FailCount} failures",

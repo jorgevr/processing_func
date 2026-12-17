@@ -17,12 +17,13 @@ public sealed class ProcessDatasetCommandHandlerTests
 {
     private readonly Mock<IDatasetReader> _readerMock = new();
     private readonly Mock<ISilverWriter> _writerMock = new();
+    private readonly Mock<IQuarantineWriter> _quarantineMock = new();
     private readonly Mock<ISchemaRegistry> _registryMock = new();
     private readonly Mock<IMediator> _mediatorMock = new();
     private readonly Mock<IProcessingMetricsEmitter> _metricsEmitterMock = new();
 
     private ProcessDatasetCommandHandler BuildHandler() =>
-        new(_readerMock.Object, _writerMock.Object, _registryMock.Object,
+        new(_readerMock.Object, _writerMock.Object, _quarantineMock.Object, _registryMock.Object,
             _mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
             new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
             NullLogger<ProcessDatasetCommandHandler>.Instance);
@@ -68,6 +69,61 @@ public sealed class ProcessDatasetCommandHandlerTests
         result.Should().BeOfType<ProcessDatasetResult.Published>();
         _writerMock.Verify(w => w.WriteAsync(
             It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private void SetupQuarantine(List<QuarantineRequest> captured)
+    {
+        _quarantineMock.Setup(q => q.Prepare(It.IsAny<QuarantineRequest>()))
+            .Returns((QuarantineRequest r) =>
+            {
+                captured.Add(r);
+                return new PreparedQuarantine(r.Source, r.Version, r.Scope, "{}", r.Data);
+            });
+        _quarantineMock.Setup(q => q.WriteAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QuarantineWriteResult(new Uri("https://store.blob.core.windows.net/quarantine/x/reason.json")));
+    }
+
+    [Theory]
+    [InlineData("ts,sid,pwr_kw\n", "EMPTY_DATASET")]
+    [InlineData("ts,sid,pwr_kw\n2026-03-15T10:00:00Z,\"site-1,10.0\n", "UNPARSEABLE_CSV")]
+    public async Task Handle_FileLevelDefect_ReturnsQuarantinedFile_WithSourceBytes(string csv, string expectedCode)
+    {
+        await AssertQuarantinedFileAsync(System.Text.Encoding.UTF8.GetBytes(csv), expectedCode);
+    }
+
+    [Fact]
+    public async Task Handle_Utf16File_ReturnsQuarantinedFile_UnsupportedEncoding()
+    {
+        var bytes = System.Text.Encoding.Unicode.GetPreamble()
+            .Concat(System.Text.Encoding.Unicode.GetBytes("ts,sid,pwr_kw\n2026-03-15T10:00:00Z,site-1,10.0\n"))
+            .ToArray();
+
+        await AssertQuarantinedFileAsync(bytes, "UNSUPPORTED_ENCODING");
+    }
+
+    private async Task AssertQuarantinedFileAsync(byte[] fileBytes, string expectedCode)
+    {
+        var captured = new List<QuarantineRequest>();
+        SetupQuarantine(captured);
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(fileBytes));
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile(expectedCode));
+        captured.Should().ContainSingle();
+        var request = captured[0];
+        request.Scope.Should().Be(QuarantineScope.File);
+        request.ReasonCode.Should().Be(expectedCode);
+        request.Data.ToArray().Should().Equal(fileBytes);
+        request.Version.Should().Be(1);
+        request.Traceparent.Should().Be("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        _quarantineMock.Verify(q => q.WriteAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()), Times.Once);
+        _writerMock.VerifyNoOtherCalls();
+        _mediatorMock.Verify(m => m.Publish(
+            It.IsAny<DatasetBronzeAvailableNotification>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

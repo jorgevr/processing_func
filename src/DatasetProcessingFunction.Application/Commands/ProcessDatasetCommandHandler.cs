@@ -14,6 +14,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
 {
     private readonly IDatasetReader _reader;
     private readonly ISilverWriter _writer;
+    private readonly IQuarantineWriter _quarantineWriter;
     private readonly ISchemaRegistry _registry;
     private readonly IMediator _mediator;
     private readonly CsvParserService _csvParser;
@@ -27,6 +28,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
     public ProcessDatasetCommandHandler(
         IDatasetReader reader,
         ISilverWriter writer,
+        IQuarantineWriter quarantineWriter,
         ISchemaRegistry registry,
         IMediator mediator,
         CsvParserService csvParser,
@@ -38,6 +40,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
     {
         _reader = reader ?? throw new ArgumentNullException(nameof(reader));
         _writer = writer ?? throw new ArgumentNullException(nameof(writer));
+        _quarantineWriter = quarantineWriter ?? throw new ArgumentNullException(nameof(quarantineWriter));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _mediator = mediator ?? throw new ArgumentNullException(nameof(mediator));
         _csvParser = csvParser ?? throw new ArgumentNullException(nameof(csvParser));
@@ -70,22 +73,42 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         try
         {
             // 2. Read CSV from ADLS (Polly retry lives inside AdlsDatasetReader)
-            Stream csvStream;
+            // The source is read once into memory (R3.3): the same bytes feed the parser and, when the
+            // whole file is unusable, the quarantined source.csv.
+            byte[] fileBytes;
             using (var readActivity = DatasetActivitySource.Source.StartActivity("dataset.adls.read"))
             {
                 readActivity?.SetTag("dataset_id", request.DatasetId);
-                csvStream = await _reader.ReadAsync(request.StoragePath, cancellationToken);
+                await using var csvStream = await _reader.ReadAsync(request.StoragePath, cancellationToken);
+                using var buffer = new MemoryStream();
+                await csvStream.CopyToAsync(buffer, cancellationToken);
+                fileBytes = buffer.ToArray();
             }
 
-            // 3. Parse CSV
+            // 3. Parse CSV — a file-level defect quarantines the whole file (R3.3)
             IReadOnlyList<RawRecord> rawRecords;
             using (var parseActivity = DatasetActivitySource.Source.StartActivity("dataset.csv.parse"))
             {
                 parseActivity?.SetTag("dataset_id", request.DatasetId);
-                rawRecords = await _csvParser.ParseAsync(csvStream, mapping.Delimiter, cancellationToken).ToListAsync(cancellationToken);
+                try
+                {
+                    await using var parseStream = new MemoryStream(fileBytes, writable: false);
+                    rawRecords = await _csvParser.ParseAsync(parseStream, mapping.Delimiter, cancellationToken).ToListAsync(cancellationToken);
+                }
+                catch (EmptyDatasetException ex)
+                {
+                    return await QuarantineFileAsync(request, ReasonCodes.EmptyDataset, fileBytes, ex, cancellationToken);
+                }
+                catch (UnsupportedEncodingException ex)
+                {
+                    return await QuarantineFileAsync(request, ReasonCodes.UnsupportedEncoding, fileBytes, ex, cancellationToken);
+                }
+                catch (UnparseableCsvException ex)
+                {
+                    return await QuarantineFileAsync(request, ReasonCodes.UnparseableCsv, fileBytes, ex, cancellationToken);
+                }
                 parseActivity?.SetTag("record_count", rawRecords.Count);
             }
-            await csvStream.DisposeAsync();
 
             // 4. Validate
             ValidationResult validationResult;
@@ -164,5 +187,43 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             rootActivity?.SetStatus(ActivityStatusCode.Error, ex.Message);
             throw;
         }
+    }
+
+    // R3.3, R3.2: the whole file is unusable — quarantine it as source.csv with a validated reason.json.
+    // Prepare runs before any blob is touched; a record that fails the contract throws and is never written.
+    private async Task<ProcessDatasetResult> QuarantineFileAsync(
+        ProcessDatasetCommand request,
+        string reasonCode,
+        byte[] fileBytes,
+        Exception cause,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogWarning(cause,
+            "Dataset {DatasetId} is unusable as a whole — quarantining as {ReasonCode}",
+            request.DatasetId, reasonCode);
+
+        var detail = new Dictionary<string, object?> { ["error"] = cause.Message };
+        if (cause is UnsupportedEncodingException encoding)
+            detail["detected_encoding"] = encoding.DetectedEncoding;
+
+        if (!Guid.TryParse(request.CorrelationId, out var correlationId))
+            correlationId = Guid.NewGuid();
+
+        var prepared = _quarantineWriter.Prepare(new QuarantineRequest(
+            new SourceIdentity(request.SiteId, request.Category, request.SourceUrl, request.VendorId),
+            checked((int)request.Version),
+            request.StoragePath.ToString(),
+            QuarantineScope.File,
+            reasonCode,
+            correlationId,
+            request.TraceParent,
+            DateTimeOffset.UtcNow,
+            request.SchemaVersion,
+            request.MappingVersion,
+            Detail: detail,
+            Data: fileBytes));
+        await _quarantineWriter.WriteAsync(prepared, cancellationToken);
+
+        return new ProcessDatasetResult.QuarantinedFile(reasonCode);
     }
 }

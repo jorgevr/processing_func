@@ -27,21 +27,23 @@ public sealed class CsvParserService
             Delimiter = delimiter.ToString(),
             HasHeaderRecord = true,
             MissingFieldFound = null,
-            BadDataFound = null
+            // R3.3: a malformed quote is a structural failure (UNPARSEABLE_CSV), not data to skip over.
+            BadDataFound = args => throw new BadDataException(args.Field, args.RawRecord, args.Context, $"Malformed CSV near row {args.Context.Parser?.Row}."),
         };
 
         using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: false);
         using var csvReader = new CsvReader(reader, config);
 
-        if (!await csvReader.ReadAsync())
-            yield break;
+        // R3.3: a zero-byte file has no header and no rows — it is empty, not an empty result set.
+        if (!await ReadStructuredAsync(csvReader, static r => r.ReadAsync()))
+            throw new EmptyDatasetException();
 
-        csvReader.ReadHeader();
+        await ReadStructuredAsync(csvReader, static r => { r.ReadHeader(); return Task.FromResult(true); });
         var headers = csvReader.HeaderRecord ?? Array.Empty<string>();
 
         var rowIndex = 0;
         var hasRows = false;
-        while (await csvReader.ReadAsync())
+        while (await ReadStructuredAsync(csvReader, static r => r.ReadAsync()))
         {
             cancellationToken.ThrowIfCancellationRequested();
             rowIndex++;
@@ -49,7 +51,7 @@ public sealed class CsvParserService
             var fields = new Dictionary<string, string>(headers.Length, StringComparer.OrdinalIgnoreCase);
             foreach (var header in headers)
             {
-                fields[header] = csvReader.GetField(header) ?? string.Empty;
+                fields[header] = ReadFieldStructured(csvReader, header);
             }
             yield return new RawRecord(rowIndex, fields);
         }
@@ -57,6 +59,31 @@ public sealed class CsvParserService
         // FR-006c: header-only CSV (zero data rows) must be rejected
         if (!hasRows)
             throw new EmptyDatasetException();
+    }
+
+    // R3.3: CsvHelper structural failures become UnparseableCsvException carrying the underlying message.
+    private static async Task<bool> ReadStructuredAsync(CsvReader reader, Func<CsvReader, Task<bool>> read)
+    {
+        try
+        {
+            return await read(reader);
+        }
+        catch (CsvHelperException ex)
+        {
+            throw new UnparseableCsvException(ex.Message, ex);
+        }
+    }
+
+    private static string ReadFieldStructured(CsvReader reader, string header)
+    {
+        try
+        {
+            return reader.GetField(header) ?? string.Empty;
+        }
+        catch (CsvHelperException ex)
+        {
+            throw new UnparseableCsvException(ex.Message, ex);
+        }
     }
 
     private static void ValidateEncoding(byte[] bytes)
