@@ -101,6 +101,19 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<ILogger<SilverWriter>>());
         });
 
+        // The vendored quarantine-record contract is loaded here, eagerly, so a missing or stale copy
+        // fails host start rather than the first rejected file (R3.7b).
+        var quarantineContract = VendoredContractValidator.FromEmbeddedResource(
+            typeof(QuarantineWriter).Assembly, QuarantineWriter.EmbeddedResourceName, QuarantineWriter.ExpectedSchemaId);
+        services.AddScoped<IQuarantineWriter>(sp =>
+        {
+            var blobClient = sp.GetRequiredKeyedService<BlobServiceClient>(DataStorageKeys.DataStorage);
+            var settings = sp.GetRequiredService<IOptions<DataStorageSettings>>().Value;
+            return new QuarantineWriter(blobClient, settings.QuarantineContainer, quarantineContract,
+                sp.GetRequiredService<ResiliencePipelineProvider<string>>(),
+                sp.GetRequiredService<ILogger<QuarantineWriter>>());
+        });
+
         return services;
     }
 

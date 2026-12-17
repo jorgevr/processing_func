@@ -44,6 +44,9 @@
     <EmbeddedResource Include="..\..\schemas\contracts\dataset-available.v1.json">
       <LogicalName>DatasetProcessingFunction.Infrastructure.Contracts.dataset-available.v1.json</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\..\schemas\contracts\quarantine-record.v1.json">
+      <LogicalName>DatasetProcessingFunction.Infrastructure.Contracts.quarantine-record.v1.json</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>
