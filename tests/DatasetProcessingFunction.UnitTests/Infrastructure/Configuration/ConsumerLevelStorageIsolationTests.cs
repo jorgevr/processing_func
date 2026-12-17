@@ -176,8 +176,8 @@ public sealed class ConsumerLevelStorageIsolationTests
             "IDatasetReader must never contact the schema-registry account");
 
         var writeRequests = await CaptureAttemptedRequestsAsync(() => writer.WriteAsync(
-            new DatasetId("consumer-isolation-dataset"),
-            new DateOnly(2026, 10, 2),
+            IsolationSource(),
+            IsolationPartitions(),
             [],
             EmptyMapping(),
             CancellationToken.None));
@@ -202,8 +202,8 @@ public sealed class ConsumerLevelStorageIsolationTests
         var writer = provider.GetRequiredService<ISilverWriter>();
 
         var writeRequests = await CaptureAttemptedRequestsAsync(() => writer.WriteAsync(
-            new DatasetId("r3-1-regression-dataset"),
-            new DateOnly(2026, 10, 2),
+            IsolationSource(),
+            IsolationPartitions(),
             [],
             EmptyMapping(),
             CancellationToken.None));
@@ -215,4 +215,17 @@ public sealed class ConsumerLevelStorageIsolationTests
             "R3.1 (ADR 0001): the validated-output writer must never target 'bronze' — that container " +
             "is ingestion-func's exact-source-copy landing zone only");
     }
+
+    private static SourceIdentity IsolationSource() =>
+        new(9068, "ac_power", "https://example.org/isolation.csv", "PVDAQ");
+
+    private static IReadOnlyList<DataDatePartition> IsolationPartitions() =>
+    [
+        new DataDatePartition(new DateOnly(2026, 10, 2),
+        [
+            new CanonicalRecord("s1", new DateTimeOffset(2026, 10, 2, 0, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 10, 2, 1, 0, 0, TimeSpan.Zero), "9068_ac_power", "v1",
+                new Dictionary<string, object>())
+        ])
+    ];
 }

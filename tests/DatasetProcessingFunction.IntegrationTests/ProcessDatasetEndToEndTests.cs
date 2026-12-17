@@ -60,9 +60,8 @@ public sealed class ProcessDatasetEndToEndTests
 
         var writerMock = new Mock<ISilverWriter>();
         writerMock.Setup(w => w.WriteAsync(
-                It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-                It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/test.parquet"));
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/test.parquet"), [], 0));
 
         var registryMock = new Mock<ISchemaRegistry>();
         registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
@@ -84,8 +83,7 @@ public sealed class ProcessDatasetEndToEndTests
 
         result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(5);
         writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -119,8 +117,7 @@ public sealed class ProcessDatasetEndToEndTests
                         e.ValidationResult.Failures.Any(f => f.Rule == "RequiredField" && f.FieldName == "ts"));
 
         writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -154,8 +151,7 @@ public sealed class ProcessDatasetEndToEndTests
             .Where(e => e.ValidationResult.Failures.Any(f => f.Rule == "NumericParse" && f.FieldName == "pwr_kw"));
 
         writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -187,7 +183,6 @@ public sealed class ProcessDatasetEndToEndTests
         await act.Should().ThrowAsync<EmptyDatasetException>();
 
         writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<DatasetId>(), It.IsAny<DateOnly>(),
-            It.IsAny<IReadOnlyList<CanonicalRecord>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

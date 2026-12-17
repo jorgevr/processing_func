@@ -7,16 +7,16 @@ public sealed class SchemaTransformer
 {
     public IReadOnlyList<CanonicalRecord> Transform(
         IReadOnlyList<RawRecord> records,
-        VendorSchemaMapping mapping)
+        VendorSchemaMapping mapping,
+        DateTimeOffset ingestionTime)
     {
         var result = new List<CanonicalRecord>(records.Count);
-        var ingestionTime = DateTimeOffset.UtcNow;
 
         foreach (var record in records)
         {
             var canonicalFields = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             string siteId = string.Empty;
-            DateTimeOffset timestamp = DateTimeOffset.UtcNow;
+            DateTimeOffset? timestamp = null;
 
             foreach (var colMap in mapping.ColumnMappings)
             {
@@ -46,7 +46,11 @@ public sealed class SchemaTransformer
                 }
             }
 
-            result.Add(new CanonicalRecord(siteId, timestamp, ingestionTime, string.Empty, mapping.SchemaVersion, canonicalFields));
+            if (timestamp is null)
+                throw new FormatException(
+                    $"Row {record.RowIndex} has no value for the mapped 'timestamp' column; the data date cannot be derived.");
+
+            result.Add(new CanonicalRecord(siteId, timestamp.Value, ingestionTime, string.Empty, mapping.SchemaVersion, canonicalFields));
         }
 
         return result;
@@ -77,7 +81,7 @@ public sealed class SchemaTransformer
             System.Globalization.DateTimeStyles.AssumeUniversal |
             System.Globalization.DateTimeStyles.AdjustToUniversal, out var dto))
             return dto;
-        return DateTimeOffset.UtcNow;
+        throw new FormatException($"Timestamp '{value}' is not parseable; rows with such values are rejected before transformation.");
     }
 
     private static decimal ApplyUnitConversion(decimal value, string conversion) =>

@@ -55,18 +55,18 @@ description: "Task list for spec 003: silver by data date, quarantine, idempoten
 
 ### Tests first (must fail before implementation)
 
-- [ ] T011 [P] [US1] `DataDatePartitioner` tests: N dates give N partitions; 23:59:59Z vs 00:00:00Z split; mixed offsets convert to UTC; result identical for shuffled input; rows ordered by (timestamp, source row index) in `UT/Domain/DataDatePartitionerTests.cs` [R3.5]
-- [ ] T012 [P] [US1] `SchemaTransformer` tests: unparseable timestamp throws instead of using the clock; `ingestion_time` equals the supplied event `ingestion_timestamp`, not `UtcNow` in `UT/Domain/SchemaTransformerTests.cs` [R3.5]
-- [ ] T013 [P] [US1] `SilverWriter` tests: object name is `{dataset_id}/{yyyy-MM-dd}/{source_object_id}.parquet`; two sources with the same dataset and date both survive; re-run replaces only its own object; stale partitions passed in `previousPartitions` are deleted; written bytes are identical across two runs of equal input; returned root URI is the `{dataset_id}/` prefix; zero rows writes no object but still deletes stale ones, in `UT/Infrastructure/SilverWriterTests.cs` [R3.5]
-- [ ] T014 [P] [US1] Handler test: a two-date fixture yields exactly two partitions and re-running changes neither the partition set nor counts, in `UT/Application/ProcessDatasetCommandHandlerTests.cs` [R3.5]
+- [x] T011 [P] [US1] `DataDatePartitioner` tests: N dates give N partitions; 23:59:59Z vs 00:00:00Z split; mixed offsets convert to UTC; result identical for shuffled input; rows ordered by (timestamp, source row index) in `UT/Domain/DataDatePartitionerTests.cs` [R3.5]
+- [x] T012 [P] [US1] `SchemaTransformer` tests: unparseable timestamp throws instead of using the clock; `ingestion_time` equals the supplied event `ingestion_timestamp`, not `UtcNow` in `UT/Domain/SchemaTransformerTests.cs` [R3.5]
+- [x] T013 [P] [US1] `SilverWriter` tests: object name is `{dataset_id}/{yyyy-MM-dd}/{source_object_id}.parquet`; two sources with the same dataset and date both survive; re-run replaces only its own object; stale partitions passed in `previousPartitions` are deleted; written bytes are identical across two runs of equal input; returned root URI is the `{dataset_id}/` prefix; zero rows writes no object but still deletes stale ones, in `UT/Infrastructure/SilverWriterTests.cs` [R3.5]
+- [x] T014 [P] [US1] Handler test: a two-date fixture yields exactly two partitions and re-running changes neither the partition set nor counts, in `UT/Application/ProcessDatasetCommandHandlerTests.cs` [R3.5]
 
 ### Implementation
 
-- [ ] T015 [P] [US1] Add `DataDatePartition` and `DataDatePartitioner` in `Dom/ValueObjects/DataDatePartition.cs` and `Dom/Services/DataDatePartitioner.cs` [R3.5]
-- [ ] T016 [US1] Update `Dom/Services/SchemaTransformer.cs` and `Dom/Services/RecordEnricher.cs`: remove the `UtcNow` fallbacks, take `ingestion_time` from the caller (research D5, D6) [R3.5]
-- [ ] T017 [US1] Change `App/Interfaces/ISilverWriter.cs` to accept `SourceIdentity`, the partitions, and `previousPartitions`, returning `SilverWriteResult(RootUri, Partitions, RecordCount)`; rewrite `Infra/Storage/SilverWriter.cs` (one row group per partition, deterministic ordering, delete stale after writing new) [R3.5]
-- [ ] T018 [US1] Wire the handler in `App/Commands/ProcessDatasetCommandHandler.cs`: derive `SourceIdentity`, group by data date, pass the event `ingestion_timestamp`, pass an empty `previousPartitions` until T076, drop the processing-date path [R3.5]
-- [ ] T019 [US1] Update the `ISilverWriter` registration and any caller in `Infra/Configuration/ServiceCollectionExtensions.cs`; update `scripts/seed-azurite.js` fixtures only if a path assumption breaks [R3.5]
+- [x] T015 [P] [US1] Add `DataDatePartition` and `DataDatePartitioner` in `Dom/ValueObjects/DataDatePartition.cs` and `Dom/Services/DataDatePartitioner.cs` [R3.5]
+- [x] T016 [US1] Update `Dom/Services/SchemaTransformer.cs` and `Dom/Services/RecordEnricher.cs`: remove the `UtcNow` fallbacks, take `ingestion_time` from the caller (research D5, D6) [R3.5]
+- [x] T017 [US1] Change `App/Interfaces/ISilverWriter.cs` to accept `SourceIdentity`, the partitions, and `previousPartitions`, returning `SilverWriteResult(RootUri, Partitions, RecordCount)`; rewrite `Infra/Storage/SilverWriter.cs` (one row group per partition, deterministic ordering, delete stale after writing new) [R3.5]
+- [x] T018 [US1] Wire the handler in `App/Commands/ProcessDatasetCommandHandler.cs`: derive `SourceIdentity`, group by data date, pass the event `ingestion_timestamp`, pass an empty `previousPartitions` until T076, drop the processing-date path [R3.5]
+- [x] T019 [US1] Update the `ISilverWriter` registration and any caller in `Infra/Configuration/ServiceCollectionExtensions.cs`; update `scripts/seed-azurite.js` fixtures only if a path assumption breaks [R3.5]
 
 **Checkpoint**: US1 green; processing may now run over several files per category.
 

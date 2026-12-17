@@ -1,4 +1,5 @@
 using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
 using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Domain.Models;
 using DatasetProcessingFunction.Domain.ValueObjects;
@@ -29,33 +30,59 @@ public sealed class SilverWriter : ISilverWriter
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
-    public async Task<Uri> WriteAsync(
-        DatasetId id,
-        DateOnly date,
-        IReadOnlyList<CanonicalRecord> records,
+    public async Task<SilverWriteResult> WriteAsync(
+        SourceIdentity source,
+        IReadOnlyList<DataDatePartition> partitions,
+        IReadOnlyList<DateOnly> previousPartitions,
         VendorSchemaMapping mapping,
         CancellationToken cancellationToken = default)
     {
-        var partitionPath = $"{id.Value}/{date:yyyy-MM-dd}/data.parquet";
-        _logger.LogInformation("Writing {Count} records to Silver path: {Path}", records.Count, partitionPath);
-
         var containerClient = _serviceClient.GetBlobContainerClient(_containerName);
-        var blobClient = containerClient.GetBlobClient(partitionPath);
+        var written = new List<DateOnly>(partitions.Count);
+        var total = 0;
 
-        // Idempotent overwrite — delete existing partition first (FR-018)
-        await blobClient.DeleteIfExistsAsync(cancellationToken: cancellationToken);
+        foreach (var partition in partitions.Where(p => p.Records.Count > 0).OrderBy(p => p.Date))
+        {
+            var path = ObjectName(source, partition.Date);
+            _logger.LogInformation("Writing {Count} records to Silver path: {Path}", partition.Records.Count, path);
 
-        using var parquetStream = new MemoryStream();
-        await WriteParquetAsync(records, mapping, parquetStream, cancellationToken);
-        parquetStream.Position = 0;
+            using var parquetStream = new MemoryStream();
+            await WriteParquetAsync(partition.Records, mapping, parquetStream, cancellationToken);
+            parquetStream.Position = 0;
 
-        // Single atomic upload — failed upload leaves previous partition intact (FR-019).
-        // The published path is the blob's own URI — never hand-built from parts.
-        await blobClient.UploadAsync(parquetStream, overwrite: true, cancellationToken);
+            // Single atomic upload replaces only this source's own object for the date (FR-018, FR-019).
+            await containerClient.GetBlobClient(path).UploadAsync(parquetStream, overwrite: true, cancellationToken);
 
-        _logger.LogInformation("Silver write complete: {Uri}", blobClient.Uri);
-        return blobClient.Uri;
+            written.Add(partition.Date);
+            total += partition.Records.Count;
+        }
+
+        // Delete stale objects only after every new one is in place, so a failed run never loses data.
+        foreach (var stale in previousPartitions.Distinct().Where(d => !written.Contains(d)))
+        {
+            var path = ObjectName(source, stale);
+            _logger.LogInformation("Deleting stale Silver object: {Path}", path);
+            await containerClient.GetBlobClient(path).DeleteIfExistsAsync(
+                DeleteSnapshotsOption.IncludeSnapshots, conditions: null, cancellationToken);
+        }
+
+        // The published root is the SDK's own URI for the dataset prefix. The SDK drops the trailing
+        // slash, which would make relative resolution replace the dataset segment, so add exactly one.
+        var rootUri = WithTrailingSlash(containerClient.GetBlobClient($"{source.DatasetId}/").Uri);
+        _logger.LogInformation("Silver write complete: {Uri} ({Partitions} partitions, {Count} records)",
+            rootUri, written.Count, total);
+        return new SilverWriteResult(rootUri, written, total);
     }
+
+    private static Uri WithTrailingSlash(Uri uri)
+    {
+        if (uri.AbsolutePath.EndsWith('/')) return uri;
+        var builder = new UriBuilder(uri) { Path = uri.AbsolutePath + "/" };
+        return builder.Uri;
+    }
+
+    private static string ObjectName(SourceIdentity source, DateOnly date) =>
+        $"{source.DatasetId}/{date:yyyy-MM-dd}/{source.SourceObjectId}.parquet";
 
     private static async Task WriteParquetAsync(
         IReadOnlyList<CanonicalRecord> records,
