@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Azure.Messaging.ServiceBus;
@@ -24,6 +25,36 @@ public sealed class ProcessDatasetFunction
         _mediator = mediator ?? throw new ArgumentNullException(nameof(mediator));
         _eventValidator = eventValidator ?? throw new ArgumentNullException(nameof(eventValidator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    }
+
+    private static Dictionary<string, object?> DefectDetail(
+        DeterministicDefectException defect, string datasetId, string eventId)
+    {
+        var detail = new Dictionary<string, object?>
+        {
+            ["error_type"] = defect.Reason,
+            ["dataset_id"] = datasetId,
+            ["event_id"] = eventId,
+            ["cause"] = defect.Message,
+        };
+
+        switch (defect)
+        {
+            case InvariantViolationException invariant:
+                detail["counts"] = new Dictionary<string, int>
+                {
+                    ["source_rows"] = invariant.SourceRows,
+                    ["accepted"] = invariant.Accepted,
+                    ["rejected"] = invariant.Rejected,
+                    ["identical_duplicates"] = invariant.IdenticalDuplicates,
+                };
+                break;
+            case QuarantineRecordInvalidException invalid:
+                detail["errors"] = invalid.Errors;
+                break;
+        }
+
+        return detail;
     }
 
     [Function(nameof(ProcessDatasetFunction))]
@@ -155,25 +186,17 @@ public sealed class ProcessDatasetFunction
             // Every outcome completes the message; failures surface as exceptions (R3.3).
             await messageActions.CompleteMessageAsync(message, cancellationToken);
         }
-        catch (DatasetValidationException vex)
+        catch (DeterministicDefectException defect)
         {
-            _logger.LogWarning("Dataset {DatasetId} failed validation: {FailCount} failures",
-                vex.DatasetId, vex.ValidationResult.FailCount);
+            // R3.4, R3.2 (research D15): a defect retrying can never fix — dead-letter at once with its own
+            // reason and a detail naming dataset, event and cause, count it for the operator alert, never retry.
+            _logger.LogError(defect,
+                "Deterministic defect {Reason} processing dataset {DatasetId} (event {EventId}) — dead-lettering",
+                defect.Reason, datasetId, evt.Id);
+            DeadLetterMetrics.Record(defect.Reason);
             await messageActions.DeadLetterMessageAsync(
-                message, null, "ValidationFailed",
-                JsonSerializer.Serialize(new
-                {
-                    error_type = "ValidationFailed",
-                    dataset_id = vex.DatasetId,
-                    fail_count = vex.ValidationResult.FailCount,
-                    failures = vex.ValidationResult.Failures.Take(10).Select(f => new
-                    {
-                        row = f.RowIndex,
-                        field = f.FieldName,
-                        rule = f.Rule,
-                        detail = f.Detail
-                    })
-                }),
+                message, null, defect.Reason,
+                JsonSerializer.Serialize(DefectDetail(defect, datasetId, evt.Id)),
                 cancellationToken);
         }
         catch (UnknownSchemaException uex)
@@ -227,6 +250,22 @@ public sealed class ProcessDatasetFunction
             throw; // Re-throw to trigger Service Bus retry
         }
     }
+}
+
+/// <summary>
+/// <c>dead_letters_by_reason</c>: one increment per message dead-lettered for a deterministic defect, tagged
+/// <c>reason</c>. The operator alert keys on it (R3.4). Shares the service's meter name, so the exporter
+/// registered in Program.cs picks it up.
+/// </summary>
+internal static class DeadLetterMetrics
+{
+    private static readonly Meter Meter = new("DatasetProcessingFunction", "1.0.0");
+
+    private static readonly Counter<long> DeadLettersByReason = Meter.CreateCounter<long>(
+        "dead_letters_by_reason", "messages", "Messages dead-lettered, by reason.");
+
+    public static void Record(string reason) =>
+        DeadLettersByReason.Add(1, new KeyValuePair<string, object?>("reason", reason));
 }
 
 // CloudEvents envelope — top-level fields use snake_case as published by the ingestion boundary

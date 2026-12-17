@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Application.Notifications;
+using DatasetProcessingFunction.Domain.Aggregates;
 using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.Services;
 using DatasetProcessingFunction.Domain.Telemetry;
@@ -22,6 +23,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
     private readonly DataQualityValidator _validator;
     private readonly RecordEnricher _enricher;
     private readonly DataDatePartitioner _partitioner = new();
+    private readonly RowDeduplicator _deduplicator = new();
     private readonly IProcessingMetricsEmitter _metricsEmitter;
     private readonly ILogger<ProcessDatasetCommandHandler> _logger;
 
@@ -110,51 +112,114 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 parseActivity?.SetTag("record_count", rawRecords.Count);
             }
 
-            // 4. Validate
+            // 4. Validate → dedupe: a partition of the rows, never a throw for bad data (R3.4)
+            var job = new DatasetProcessingJob(
+                new DatasetId(request.DatasetId), request.VendorId, request.SchemaVersion, request.StoragePath);
+            job.BeginParsing();
+            job.RecordParsed(rawRecords);
+
             ValidationResult validationResult;
             using (var validateActivity = DatasetActivitySource.Source.StartActivity("dataset.validation.run"))
             {
                 validateActivity?.SetTag("dataset_id", request.DatasetId);
                 validationResult = _validator.Validate(rawRecords, mapping);
+
+                if (validationResult.FileRejection is null)
+                {
+                    var deduplicated = _deduplicator.Deduplicate(validationResult.Accepted, mapping);
+                    validationResult = validationResult with
+                    {
+                        Accepted = deduplicated.Kept,
+                        Rejected = validationResult.Rejected
+                            .Concat(deduplicated.Conflicts)
+                            .OrderBy(r => r.Row.RowIndex)
+                            .ToList(),
+                        IdenticalDuplicates = validationResult.IdenticalDuplicates + deduplicated.IdenticalDuplicates,
+                    };
+                }
+
                 validateActivity?.SetTag("pass_count", validationResult.PassCount);
                 validateActivity?.SetTag("fail_count", validationResult.FailCount);
             }
 
-            if (!validationResult.IsSuccess)
-                throw new DatasetValidationException(request.DatasetId, validationResult);
+            job.RecordValidated(validationResult);
 
-            // 5. Transform + Enrich — ingestion_time is the event's, never the clock (research D6)
+            // No row is recoverable: the whole file is quarantined (T030 path)
+            if (validationResult.FileRejection is { } fileRejection)
+            {
+                return await QuarantineFileAsync(
+                    request, fileRejection.ReasonCode, fileBytes,
+                    new InvalidOperationException(fileRejection.Detail), cancellationToken);
+            }
+
+            // 5. Reconcile through the aggregate: accepted + rejected + identical duplicates = source rows
+            // (FR-023). A mismatch throws InvariantViolationException before anything is written; the
+            // function dead-letters it (T095).
+            job.RecordReconciled(Reconciliation.From(validationResult));
+
+            // 6. Transform + Enrich — ingestion_time is the event's, never the clock (research D6)
             IReadOnlyList<DataDatePartition> partitions;
             var recordCount = 0;
             using (var transformActivity = DatasetActivitySource.Source.StartActivity("dataset.transform"))
             {
                 transformActivity?.SetTag("dataset_id", request.DatasetId);
-                var transformed = _transformer.Transform(rawRecords, mapping, request.IngestionTimestamp);
+                var accepted = validationResult.Accepted;
+                var transformed = _transformer.Transform(accepted, mapping, request.IngestionTimestamp);
                 var enriched = transformed
                     .Select((r, i) => (
-                        RowIndex: rawRecords[i].RowIndex,
+                        RowIndex: accepted[i].RowIndex,
                         Record: _enricher.Enrich(r, request.DatasetId, request.SchemaVersion, request.IngestionTimestamp)))
                     .ToList();
                 recordCount = enriched.Count;
                 partitions = _partitioner.Partition(enriched);
+                job.RecordTransformed(enriched.Select(e => e.Record).ToList());
                 transformActivity?.SetTag("record_count", recordCount);
                 transformActivity?.SetTag("partition_count", partitions.Count);
             }
 
-            // 6. Write Silver by data date (ADR 0001, R3.5) — mapping passed explicitly so the writer
+            var source = new SourceIdentity(request.SiteId, request.Category, request.SourceUrl, request.VendorId);
+
+            // 7. Prepare: build and validate the row-scope reason.json before the first write, so a
+            // contract-invalid record (QuarantineRecordInvalidException) leaves nothing behind (D14).
+            PreparedQuarantine? preparedRows = null;
+            if (validationResult.Rejected.Count > 0)
+            {
+                preparedRows = _quarantineWriter.PrepareRows(new RowQuarantineRequest(
+                    source,
+                    checked((int)request.Version),
+                    request.StoragePath.ToString(),
+                    validationResult.Rejected,
+                    Guid.TryParse(request.CorrelationId, out var correlationId) ? correlationId : Guid.NewGuid(),
+                    request.TraceParent,
+                    DateTimeOffset.UtcNow,
+                    request.SchemaVersion,
+                    request.MappingVersion));
+            }
+
+            // 8. Write Silver by data date (ADR 0001, R3.5) — mapping passed explicitly so the writer
             // builds the schema dynamically (FR-017b). previousPartitions stays empty until T076.
+            // Zero partitions (every row rejected) write nothing.
             Uri silverPath;
             using (var writeActivity = DatasetActivitySource.Source.StartActivity("dataset.silver.write"))
             {
                 writeActivity?.SetTag("dataset_id", request.DatasetId);
-                var source = new SourceIdentity(request.SiteId, request.Category, request.SourceUrl, request.VendorId);
                 var written = await _writer.WriteAsync(source, partitions, [], mapping, cancellationToken);
                 silverPath = written.RootUri;
+                job.RecordWritten(silverPath);
                 writeActivity?.SetTag("silver_path", silverPath.ToString());
                 writeActivity?.SetTag("partition_count", written.Partitions.Count);
             }
 
-            // 7. Publish downstream notification
+            // 9. Quarantine the rejected rows
+            if (preparedRows is not null)
+            {
+                using var quarantineActivity = DatasetActivitySource.Source.StartActivity("dataset.quarantine.write");
+                quarantineActivity?.SetTag("dataset_id", request.DatasetId);
+                quarantineActivity?.SetTag("rejected_count", validationResult.Rejected.Count);
+                await _quarantineWriter.WriteRowsAsync(preparedRows, cancellationToken);
+            }
+
+            // 10. Publish downstream notification
             await _mediator.Publish(
                 new DatasetBronzeAvailableNotification(
                     request.DatasetId,
@@ -167,7 +232,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
 
             sw.Stop();
 
-            // 8. Emit metrics (FR-021) — must be from the handler, not only the function entry point
+            // 11. Emit metrics (FR-021) — must be from the handler, not only the function entry point
             _metricsEmitter.Emit(new ProcessingMetrics(
                 request.DatasetId,
                 RecordsProcessed: recordCount,
@@ -177,10 +242,6 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 BronzePath: silverPath));
 
             return ProcessDatasetResult.Ok(recordCount, silverPath);
-        }
-        catch (DatasetValidationException)
-        {
-            throw;
         }
         catch (Exception ex)
         {

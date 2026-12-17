@@ -39,11 +39,12 @@ public sealed class ProcessDatasetEndToEndTests
         Mock<IDatasetReader> readerMock,
         Mock<ISilverWriter> writerMock,
         Mock<ISchemaRegistry> registryMock,
-        Mock<MediatR.IMediator> mediatorMock)
+        Mock<MediatR.IMediator> mediatorMock,
+        Mock<IQuarantineWriter>? quarantineMock = null)
     {
         var metricsEmitterMock = new Mock<IProcessingMetricsEmitter>();
         return new ProcessDatasetCommandHandler(
-            readerMock.Object, writerMock.Object, new Mock<IQuarantineWriter>().Object, registryMock.Object,
+            readerMock.Object, writerMock.Object, (quarantineMock ?? new Mock<IQuarantineWriter>()).Object, registryMock.Object,
             mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
             new DataQualityValidator(), new RecordEnricher(), metricsEmitterMock.Object,
             NullLogger<ProcessDatasetCommandHandler>.Instance);
@@ -87,7 +88,7 @@ public sealed class ProcessDatasetEndToEndTests
     }
 
     [Fact]
-    public async Task MissingTimestampDataset_ThrowsValidationException_NoSilverWrite()
+    public async Task MissingTimestampRow_IsQuarantined_TheRestReachSilver()
     {
         var csvBytes = await File.ReadAllBytesAsync(
             Path.Combine(FixturesDir, "vendor-abc-v2-missing-timestamp.csv"));
@@ -97,14 +98,27 @@ public sealed class ProcessDatasetEndToEndTests
             .ReturnsAsync(() => new MemoryStream(csvBytes));
 
         var writerMock = new Mock<ISilverWriter>();
+        writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://store.blob.core.windows.net/silver/x/"), [], 0));
+        var quarantineMock = new Mock<IQuarantineWriter>();
+        var captured = new List<RowQuarantineRequest>();
+        quarantineMock.Setup(q => q.PrepareRows(It.IsAny<RowQuarantineRequest>()))
+            .Returns((RowQuarantineRequest r) =>
+            {
+                captured.Add(r);
+                return new PreparedQuarantine(r.Source, r.Version, QuarantineScope.Row, "{}", new byte[] { 1 });
+            });
+        quarantineMock.Setup(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QuarantineWriteResult(new Uri("https://store.blob.core.windows.net/quarantine/x/reason.json")));
         var registryMock = new Mock<ISchemaRegistry>();
         registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMapping());
 
         var mediatorMock = new Mock<MediatR.IMediator>();
-        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
+        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock, quarantineMock);
 
-        var act = async () => await handler.Handle(
+        var result = await handler.Handle(
             TestCommands.Create(
                 "vendor-abc-20260315-002",
                 new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/bad.csv"),
@@ -112,16 +126,20 @@ public sealed class ProcessDatasetEndToEndTests
                 "00-abc123-xyz456-01"),
             CancellationToken.None);
 
-        await act.Should().ThrowAsync<DatasetValidationException>()
-            .Where(e => e.ValidationResult.FailCount > 0 &&
-                        e.ValidationResult.Failures.Any(f => f.Rule == "RequiredField" && f.FieldName == "ts"));
-
+        // Row-level rejection (R3.4): the one bad row is quarantined, the other two reach silver.
+        result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(2);
+        var rejected = captured.Should().ContainSingle().Which.Rejected.Should().ContainSingle().Subject;
+        rejected.Why.Rule.Should().Be("RequiredField");
+        rejected.Why.Field.Should().Be("ts");
+        rejected.Why.RowIndex.Should().Be(0);
         writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<SourceIdentity>(), It.Is<IReadOnlyList<DataDatePartition>>(p => p.Sum(x => x.Records.Count) == 2),
+            It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
+        quarantineMock.Verify(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task InvalidNumericDataset_ThrowsValidationException_NoSilverWrite()
+    public async Task NonNumericRow_IsQuarantined_TheRestReachSilver()
     {
         var csvBytes = await File.ReadAllBytesAsync(
             Path.Combine(FixturesDir, "vendor-abc-v2-invalid-range.csv"));
@@ -131,27 +149,44 @@ public sealed class ProcessDatasetEndToEndTests
             .ReturnsAsync(() => new MemoryStream(csvBytes));
 
         var writerMock = new Mock<ISilverWriter>();
+        writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://store.blob.core.windows.net/silver/x/"), [], 0));
+        var quarantineMock = new Mock<IQuarantineWriter>();
+        var captured = new List<RowQuarantineRequest>();
+        quarantineMock.Setup(q => q.PrepareRows(It.IsAny<RowQuarantineRequest>()))
+            .Returns((RowQuarantineRequest r) =>
+            {
+                captured.Add(r);
+                return new PreparedQuarantine(r.Source, r.Version, QuarantineScope.Row, "{}", new byte[] { 1 });
+            });
+        quarantineMock.Setup(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QuarantineWriteResult(new Uri("https://store.blob.core.windows.net/quarantine/x/reason.json")));
         var registryMock = new Mock<ISchemaRegistry>();
         registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMapping());
 
         var mediatorMock = new Mock<MediatR.IMediator>();
-        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
+        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock, quarantineMock);
 
-        var act = async () => await handler.Handle(
+        var result = await handler.Handle(
             TestCommands.Create(
                 "vendor-abc-20260315-003",
                 new Uri("abfss://raw@store.dfs.core.windows.net/datasets/vendor-abc/20260315/bad-range.csv"),
                 "vendor-abc", "v2",
-                "00-abc123-xyz789-01"),
+                "00-abc123-xyz456-01"),
             CancellationToken.None);
 
-        // vendor-abc-v2-invalid-range.csv contains "not-a-number" → parse failure (NumericParse)
-        await act.Should().ThrowAsync<DatasetValidationException>()
-            .Where(e => e.ValidationResult.Failures.Any(f => f.Rule == "NumericParse" && f.FieldName == "pwr_kw"));
-
+        // Row-level rejection (R3.4): the one bad row is quarantined, the other two reach silver.
+        result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(2);
+        var rejected = captured.Should().ContainSingle().Which.Rejected.Should().ContainSingle().Subject;
+        rejected.Why.Rule.Should().Be("NumericParse");
+        rejected.Why.Field.Should().Be("pwr_kw");
+        rejected.Why.RowIndex.Should().Be(0);
         writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<SourceIdentity>(), It.Is<IReadOnlyList<DataDatePartition>>(p => p.Sum(x => x.Records.Count) == 2),
+            It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
+        quarantineMock.Verify(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

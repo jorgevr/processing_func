@@ -2,10 +2,12 @@ using System.Diagnostics;
 using DatasetProcessingFunction.Application.Commands;
 using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Application.Notifications;
+using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.Models;
 using DatasetProcessingFunction.Domain.Services;
 using DatasetProcessingFunction.Domain.Telemetry;
 using DatasetProcessingFunction.Domain.ValueObjects;
+using DatasetProcessingFunction.UnitTests.Fakes;
 using FluentAssertions;
 using MediatR;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -22,10 +24,10 @@ public sealed class ProcessDatasetCommandHandlerTests
     private readonly Mock<IMediator> _mediatorMock = new();
     private readonly Mock<IProcessingMetricsEmitter> _metricsEmitterMock = new();
 
-    private ProcessDatasetCommandHandler BuildHandler() =>
+    private ProcessDatasetCommandHandler BuildHandler(DataQualityValidator? validator = null) =>
         new(_readerMock.Object, _writerMock.Object, _quarantineMock.Object, _registryMock.Object,
             _mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
-            new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
+            validator ?? new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
             NullLogger<ProcessDatasetCommandHandler>.Instance);
 
     private static ProcessDatasetCommand BuildCommand() => TestCommands.Create(
@@ -308,27 +310,6 @@ public sealed class ProcessDatasetCommandHandlerTests
     }
 
     [Fact]
-    public async Task Handle_ValidationFailure_ThrowsDatasetValidationException_NoSilverWrite()
-    {
-        var csvContent = "ts,sid,pwr_kw\n,site-1,10.5\n2026-03-15T10:01:00Z,site-2,11.0\n";
-        var csvBytes = System.Text.Encoding.UTF8.GetBytes(csvContent);
-
-        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(BuildMapping());
-        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => new MemoryStream(csvBytes));
-
-        var act = async () => await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
-
-        var exception = await act.Should().ThrowAsync<DatasetValidationException>();
-        exception.Which.ValidationResult.FailCount.Should().BeGreaterThan(0);
-        exception.Which.ValidationResult.IsSuccess.Should().BeFalse();
-        _writerMock.Verify(w => w.WriteAsync(
-            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
-        _metricsEmitterMock.Verify(m => m.Emit(It.IsAny<ProcessingMetrics>()), Times.Never);
-    }
-
-    [Fact]
     public async Task Handle_TwoDateFixture_YieldsExactlyTwoPartitions_AndRerunChangesNothing()
     {
         var csvBytes = System.Text.Encoding.UTF8.GetBytes(
@@ -368,5 +349,183 @@ public sealed class ProcessDatasetCommandHandlerTests
             .Should().Equal(calls[1].Parts.Select(p => (p.Date, p.Records.Count)));
         first.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(3);
         second.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(3);
+    }
+
+    // ---- T037: row-level quarantine, the invariant and the order of the handler (R3.4, R3.2) ----
+
+    private const string Header = "ts,sid,pwr_kw\n";
+    private readonly InMemoryBlobContainer _store = new();
+    private readonly List<string> _calls = [];
+    private readonly List<RowQuarantineRequest> _rowRequests = [];
+    private readonly List<IReadOnlyList<DataDatePartition>> _silverPartitions = [];
+
+    private void Source(string csvBody)
+    {
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        var bytes = System.Text.Encoding.UTF8.GetBytes(Header + csvBody);
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(bytes));
+
+        _writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(),
+                It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((SourceIdentity s, IReadOnlyList<DataDatePartition> p, IReadOnlyList<DateOnly> _, VendorSchemaMapping _, CancellationToken _) =>
+            {
+                _calls.Add("silver");
+                _silverPartitions.Add(p);
+                foreach (var part in p) _store.Put($"silver/{s.DatasetId}/{part.Date:yyyy-MM-dd}.parquet", "x");
+                return new SilverWriteResult(new Uri($"https://x/silver/{s.DatasetId}/"), p.Select(x => x.Date).ToList(), p.Sum(x => x.Records.Count));
+            });
+
+        _quarantineMock.Setup(q => q.PrepareRows(It.IsAny<RowQuarantineRequest>()))
+            .Returns((RowQuarantineRequest r) =>
+            {
+                _calls.Add("prepare-rows");
+                _rowRequests.Add(r);
+                return new PreparedQuarantine(r.Source, r.Version, QuarantineScope.Row, "{}", new byte[] { 1 });
+            });
+        _quarantineMock.Setup(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((PreparedQuarantine p, CancellationToken _) =>
+            {
+                _calls.Add("quarantine-rows");
+                _store.Put($"quarantine/{p.Source.DatasetId}/reason.json", "x");
+                return new QuarantineWriteResult(new Uri("https://store/quarantine/x/reason.json"));
+            });
+    }
+
+    [Fact]
+    public async Task Handle_K0_NothingQuarantined_AllRowsToSilver_NoQuarantineCall()
+    {
+        Source("2026-03-15T10:00:00Z,site-1,1\n2026-03-15T10:01:00Z,site-1,2\n");
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(2);
+        _calls.Should().Equal("silver");
+        _quarantineMock.Verify(q => q.PrepareRows(It.IsAny<RowQuarantineRequest>()), Times.Never);
+        _quarantineMock.Verify(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Handle_PartialRejection_SilverGetsNMinusK_QuarantineGetsK_AndTheRunCompletes()
+    {
+        Source("2026-03-15T10:00:00Z,site-1,1\n" +
+               "2026-03-15T10:01:00Z,site-1,abc\n" +
+               ",site-1,3\n" +
+               "2026-03-15T10:03:00Z,site-1,4\n");
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(2);
+        _silverPartitions.Should().ContainSingle().Which.Sum(p => p.Records.Count).Should().Be(2);
+        var request = _rowRequests.Should().ContainSingle().Subject;
+        request.Rejected.Select(r => r.Row.RowIndex).Should().Equal(2, 3);
+        request.Rejected.Select(r => r.Why.ReasonCode).Should().Equal("TYPE_MISMATCH", "MISSING_REQUIRED_FIELD");
+        request.Version.Should().Be(1);
+        request.Traceparent.Should().Be("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        _metricsEmitterMock.Verify(m => m.Emit(It.Is<ProcessingMetrics>(pm =>
+            pm.RecordsProcessed == 2 && pm.ValidationPassCount == 2 && pm.ValidationFailCount == 2)), Times.Once);
+    }
+
+    [Fact]
+    public async Task Handle_AllRowsRejected_NothingInSilver_NQuarantined_PublishedWithZeroRecords()
+    {
+        Source("2026-03-15T10:00:00Z,site-1,abc\n2026-03-15T10:01:00Z,site-1,def\n");
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(0);
+        _silverPartitions.Should().ContainSingle().Which.Should().BeEmpty();
+        _rowRequests.Should().ContainSingle().Which.Rejected.Should().HaveCount(2);
+        _mediatorMock.Verify(m => m.Publish(
+            It.Is<DatasetBronzeAvailableNotification>(n => n.RecordCount == 0), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Handle_ConflictingDuplicates_AreQuarantinedAsDuplicateConflict_IdenticalOnesAreDropped()
+    {
+        Source("2026-03-15T10:00:00Z,site-1,1\n" +
+               "2026-03-15T10:00:00Z,site-1,1\n" +
+               "2026-03-15T10:01:00Z,site-1,5\n" +
+               "2026-03-15T10:01:00Z,site-1,6\n");
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(1);
+        _rowRequests.Should().ContainSingle().Which.Rejected
+            .Should().OnlyContain(r => r.Why.ReasonCode == "DUPLICATE_CONFLICT").And.HaveCount(2);
+    }
+
+    [Fact]
+    public async Task Handle_PreparesTheRowRecordBeforeTheFirstWrite_ThenSilverThenQuarantine()
+    {
+        Source("2026-03-15T10:00:00Z,site-1,1\n2026-03-15T10:01:00Z,site-1,abc\n");
+
+        await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        _calls.Should().Equal("prepare-rows", "silver", "quarantine-rows");
+    }
+
+    private sealed class DroppingValidator : DataQualityValidator
+    {
+        public override ValidationResult Validate(IReadOnlyList<RawRecord> records, VendorSchemaMapping mapping)
+        {
+            var real = base.Validate(records, mapping);
+            // A defective validator that silently loses a row: the partition no longer adds up.
+            return real with { Accepted = real.Accepted.Skip(1).ToList() };
+        }
+    }
+
+    [Fact]
+    public async Task Handle_ReconciliationMismatch_ThrowsInvariantViolation_AndLeavesNoOutput()
+    {
+        Source("2026-03-15T10:00:00Z,site-1,1\n2026-03-15T10:01:00Z,site-1,2\n2026-03-15T10:02:00Z,site-1,abc\n");
+
+        var act = async () => await BuildHandler(new DroppingValidator()).Handle(BuildCommand(), CancellationToken.None);
+
+        var thrown = (await act.Should().ThrowAsync<InvariantViolationException>()).Which;
+        (thrown.SourceRows, thrown.Accepted, thrown.Rejected, thrown.IdenticalDuplicates).Should().Be((3, 1, 1, 0));
+        _store.IsEmpty.Should().BeTrue("a mismatch is found before the first write");
+        _calls.Should().BeEmpty();
+        _mediatorMock.Verify(m => m.Publish(
+            It.IsAny<DatasetBronzeAvailableNotification>(), It.IsAny<CancellationToken>()), Times.Never);
+        _metricsEmitterMock.Verify(m => m.Emit(It.IsAny<ProcessingMetrics>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Handle_InvalidReasonJson_ThrowsQuarantineRecordInvalid_AndLeavesNoOutput()
+    {
+        Source("2026-03-15T10:00:00Z,site-1,1\n2026-03-15T10:01:00Z,site-1,abc\n");
+        _quarantineMock.Setup(q => q.PrepareRows(It.IsAny<RowQuarantineRequest>()))
+            .Throws(new QuarantineRecordInvalidException(["traceparent: does not match"]));
+
+        var act = async () => await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<QuarantineRecordInvalidException>();
+        _store.IsEmpty.Should().BeTrue("the record is validated before silver is written");
+        _writerMock.Verify(w => w.WriteAsync(
+            It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(),
+            It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);
+        _quarantineMock.Verify(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Handle_MappedColumnMissingFromHeader_QuarantinesTheWholeFileAsSchemaValidationFailed()
+    {
+        var captured = new List<QuarantineRequest>();
+        SetupQuarantine(captured);
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        var bytes = System.Text.Encoding.UTF8.GetBytes("ts,sid\n2026-03-15T10:00:00Z,site-1\n");
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(bytes));
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("SCHEMA_VALIDATION_FAILED"));
+        captured.Should().ContainSingle().Which.Scope.Should().Be(QuarantineScope.File);
+        captured[0].Data.ToArray().Should().Equal(bytes);
+        _writerMock.VerifyNoOtherCalls();
     }
 }
