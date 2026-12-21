@@ -101,7 +101,8 @@ builder.Services.AddSingleton<IProcessingMetricsEmitter, ProcessingMetricsEmitte
 // Domain services
 builder.Services.AddSingleton<CsvParserService>();
 builder.Services.AddSingleton<SchemaTransformer>();
-builder.Services.AddSingleton<DataQualityValidator>();
+// Registers DataQualityValidator with FUTURE_TIMESTAMP_TOLERANCE_MINUTES (T089); a bad value fails host start.
+builder.Services.AddValidationSettings(builder.Configuration);
 builder.Services.AddSingleton<RecordEnricher>();
 
 builder.Build().Run();

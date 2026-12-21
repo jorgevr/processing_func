@@ -81,6 +81,22 @@ public sealed class ValidationSettingsTests
     }
 
     [Fact]
+    public async Task StartAsync_ValidatorRegisteredBeforehand_IsReplacedByTheConfiguredOne()
+    {
+        using var host = new HostBuilder()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<DataQualityValidator>();
+                services.AddValidationSettings(Config("9"));
+            })
+            .Build();
+        await host.StartAsync();
+
+        host.Services.GetRequiredService<DataQualityValidator>().FutureToleranceMinutes.Should().Be(9);
+        await host.StopAsync();
+    }
+
+    [Fact]
     public async Task StartAsync_ConfiguredTolerance_FlowsIntoTheRegisteredValidator()
     {
         using var host = BuildHost("7");
