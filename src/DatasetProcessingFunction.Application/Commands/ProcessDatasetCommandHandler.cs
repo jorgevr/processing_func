@@ -1,6 +1,6 @@
 using System.Diagnostics;
+using DatasetProcessingFunction.Application.Events;
 using DatasetProcessingFunction.Application.Interfaces;
-using DatasetProcessingFunction.Application.Notifications;
 using DatasetProcessingFunction.Application.Tracing;
 using DatasetProcessingFunction.Domain.Aggregates;
 using DatasetProcessingFunction.Domain.Exceptions;
@@ -20,7 +20,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
     private readonly IQualityRecordWriter _qualityWriter;
     private readonly QualityAssessor _qualityAssessor;
     private readonly ISchemaRegistry _registry;
-    private readonly IMediator _mediator;
+    private readonly IDatasetValidatedPublisher _publisher;
     private readonly CsvParserService _csvParser;
     private readonly SchemaTransformer _transformer;
     private readonly DataQualityValidator _validator;
@@ -35,7 +35,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         ISilverWriter writer,
         IQuarantineWriter quarantineWriter,
         ISchemaRegistry registry,
-        IMediator mediator,
+        IDatasetValidatedPublisher publisher,
         CsvParserService csvParser,
         SchemaTransformer transformer,
         DataQualityValidator validator,
@@ -49,7 +49,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         _writer = writer ?? throw new ArgumentNullException(nameof(writer));
         _quarantineWriter = quarantineWriter ?? throw new ArgumentNullException(nameof(quarantineWriter));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
-        _mediator = mediator ?? throw new ArgumentNullException(nameof(mediator));
+        _publisher = publisher ?? throw new ArgumentNullException(nameof(publisher));
         _csvParser = csvParser ?? throw new ArgumentNullException(nameof(csvParser));
         _transformer = transformer ?? throw new ArgumentNullException(nameof(transformer));
         _validator = validator ?? throw new ArgumentNullException(nameof(validator));
@@ -217,6 +217,21 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 partitions,
                 blankCells));
 
+            // Prepare, continued: build and validate the outbound event. Its id, silver path, record_count and
+            // quality_ref are all known now; an OutboundEventInvalidException leaves nothing behind (R3.9, D14).
+            // The same prepared event is what gets published, last, after every write.
+            var preparedEvent = _publisher.Prepare(new DatasetValidatedEvent(
+                EventIdFactory.ForDatasetValidated(request.EventId),
+                DateTimeOffset.UtcNow,
+                request.VendorId,
+                request.SchemaVersion,
+                request.CorrelationId,
+                TraceContext.FormatCurrent(request.TraceParent),
+                source.DatasetId,
+                recordCount,
+                SilverRootFor(preparedQuality.Uri, source.DatasetId),
+                preparedQuality.Uri));
+
             // 8. Write Silver by data date (ADR 0001, R3.5) — mapping passed explicitly so the writer
             // builds the schema dynamically (FR-017b). previousPartitions stays empty until T076.
             // Zero partitions (every row rejected) write nothing.
@@ -249,16 +264,13 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 qualityActivity?.SetTag("quality_uri", qualityUri.ToString());
             }
 
-            // 10. Publish downstream notification
-            await _mediator.Publish(
-                new DatasetBronzeAvailableNotification(
-                    request.DatasetId,
-                    recordCount,
-                    silverPath,
-                    request.SchemaVersion,
-                    request.CorrelationId,
-                    DateTimeOffset.UtcNow),
-                cancellationToken);
+            // 10. Publish the dataset-validated event: last among the writes, only for Published outcomes (R3.9)
+            using (var publishActivity = DatasetActivitySource.Source.StartActivity("dataset.validated.publish"))
+            {
+                publishActivity?.SetTag("dataset_id", request.DatasetId);
+                publishActivity?.SetTag("event_id", preparedEvent.Event.Id);
+                await _publisher.PublishAsync(preparedEvent, cancellationToken);
+            }
 
             sw.Stop();
 
@@ -332,6 +344,17 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         }
 
         return new ProcessDatasetResult.QuarantinedFile(reasonCode, qualityUri);
+    }
+
+    // The silver root is `{container}/{dataset_id}/` and the quality record is `{container}/_quality/...`, so the
+    // root is known before anything is written. SilverWriter reports the same URI after its write.
+    private static Uri SilverRootFor(Uri qualityUri, string datasetId)
+    {
+        var absolute = qualityUri.AbsoluteUri;
+        var marker = absolute.IndexOf("/_quality/", StringComparison.Ordinal);
+        if (marker < 0)
+            throw new InvalidOperationException($"Quality record URI '{absolute}' is not under a '_quality/' prefix.");
+        return new Uri($"{absolute[..marker]}/{Uri.EscapeDataString(datasetId)}/");
     }
 
     private static QualityRunInfo QualityRunFor(ProcessDatasetCommand request, SourceIdentity source)

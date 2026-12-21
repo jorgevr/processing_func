@@ -103,7 +103,7 @@ public sealed class FailureRoutingTests
         if (realHandler)
         {
             var handler = new ProcessDatasetCommandHandler(
-                _reader.Object, _silver.Object, _quarantine.Object, _registry.Object, Mock.Of<IMediator>(),
+                _reader.Object, _silver.Object, _quarantine.Object, _registry.Object, new CapturingValidatedPublisher(),
                 new CsvParserService(), new SchemaTransformer(), new DataQualityValidator(), new RecordEnricher(),
                 Mock.Of<IProcessingMetricsEmitter>(), TestQuality.Writer(), new QualityAssessor(), NullLogger<ProcessDatasetCommandHandler>.Instance);
             _mediator.Setup(m => m.Send(It.IsAny<ProcessDatasetCommand>(), It.IsAny<CancellationToken>()))

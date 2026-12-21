@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using DatasetProcessingFunction.Application.Commands;
+using DatasetProcessingFunction.Application.Events;
 using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.Models;
@@ -10,6 +11,7 @@ using DatasetProcessingFunction.Domain.Services;
 using DatasetProcessingFunction.Domain.ValueObjects;
 using DatasetProcessingFunction.Functions;
 using DatasetProcessingFunction.Infrastructure.Contracts;
+using DatasetProcessingFunction.Infrastructure.Messaging;
 using FluentAssertions;
 using MediatR;
 using Microsoft.Azure.Functions.Worker;
@@ -120,12 +122,15 @@ public sealed class DeterministicDefectRoutingTests
         }
     }
 
-    private ProcessDatasetFunction BuildFunction(DataQualityValidator validator)
+    private readonly CapturingValidatedPublisher _publisher = new();
+
+    private ProcessDatasetFunction BuildFunction(
+        DataQualityValidator validator, IQualityRecordWriter? quality = null, IDatasetValidatedPublisher? publisher = null)
     {
         var handler = new ProcessDatasetCommandHandler(
-            _reader.Object, _silver.Object, _quarantine.Object, _registry.Object, Mock.Of<IMediator>(),
+            _reader.Object, _silver.Object, _quarantine.Object, _registry.Object, publisher ?? _publisher,
             new CsvParserService(), new SchemaTransformer(), validator, new RecordEnricher(),
-            Mock.Of<IProcessingMetricsEmitter>(), TestQuality.Writer(), new QualityAssessor(), NullLogger<ProcessDatasetCommandHandler>.Instance);
+            Mock.Of<IProcessingMetricsEmitter>(), quality ?? TestQuality.Writer(), new QualityAssessor(), NullLogger<ProcessDatasetCommandHandler>.Instance);
         var mediator = new Mock<IMediator>();
         mediator.Setup(m => m.Send(It.IsAny<ProcessDatasetCommand>(), It.IsAny<CancellationToken>()))
             .Returns((ProcessDatasetCommand c, CancellationToken t) => handler.Handle(c, t));
@@ -212,6 +217,59 @@ public sealed class DeterministicDefectRoutingTests
         root.GetProperty("cause").GetString().Should().Contain("quarantine-record.v1");
         root.GetProperty("errors")[0].GetString().Should().Contain("traceparent");
         snapshot().Should().ContainKey("QuarantineRecordInvalid").WhoseValue.Should().Be(1);
+    }
+
+    // T098 (R3.9): the two deterministic defects of the validated-event story.
+    [Fact]
+    public async Task SchemaInvalidQualityRecord_IsDeadLetteredAtOnce_NothingWrittenOrPublished_AndTheCounterIncrements()
+    {
+        var quality = new Mock<IQualityRecordWriter>();
+        quality.Setup(q => q.Prepare(It.IsAny<QualityAssessment>()))
+            .Throws(new QualityRecordInvalidException(["series[0].series_id: required"]));
+        var (snapshot, listener) = CountDeadLetters();
+        using var _ = listener;
+
+        await BuildFunction(new DataQualityValidator(), quality.Object).RunAsync(Message(), _actions.Object, CancellationToken.None);
+
+        AssertDeadLetteredAtOnce("QualityRecordInvalid");
+        AssertDetailNamesDatasetEventAndCause("QualityRecordInvalid");
+        _publisher.Published.Should().BeEmpty();
+        quality.Verify(q => q.WriteAsync(It.IsAny<PreparedQualityRecord>(), It.IsAny<CancellationToken>()), Times.Never);
+        snapshot().Should().ContainKey("QualityRecordInvalid").WhoseValue.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ContractInvalidOutboundEvent_IsDeadLetteredAtOnce_NothingWrittenOrPublished_AndTheCounterIncrements()
+    {
+        var sender = new Mock<ServiceBusSender>();
+        var publisher = new ServiceBusDatasetValidatedPublisher(
+            sender.Object, new RejectingValidator(), NullLogger<ServiceBusDatasetValidatedPublisher>.Instance);
+        var (snapshot, listener) = CountDeadLetters();
+        using var _ = listener;
+
+        await BuildFunction(new DataQualityValidator(), publisher: publisher)
+            .RunAsync(Message(), _actions.Object, CancellationToken.None);
+
+        AssertDeadLetteredAtOnce("OutboundEventInvalid");
+        AssertDetailNamesDatasetEventAndCause("OutboundEventInvalid");
+        sender.Verify(s => s.SendMessageAsync(It.IsAny<ServiceBusMessage>(), It.IsAny<CancellationToken>()), Times.Never);
+        snapshot().Should().ContainKey("OutboundEventInvalid").WhoseValue.Should().Be(1);
+    }
+
+    private void AssertDetailNamesDatasetEventAndCause(string reason)
+    {
+        using var detail = JsonDocument.Parse(_deadLetters[0].Detail);
+        var root = detail.RootElement;
+        root.GetProperty("error_type").GetString().Should().Be(reason);
+        root.GetProperty("dataset_id").GetString().Should().Be("9068_ac_power");
+        root.GetProperty("event_id").GetString().Should().Be(EventId);
+        root.GetProperty("cause").GetString().Should().NotBeNullOrWhiteSpace();
+    }
+
+    private sealed class RejectingValidator : IContractValidator
+    {
+        public string SchemaId => "test";
+        public ContractValidationResult Validate(string rawJson) => ContractValidationResult.Invalid(["data.silver_path: rejected by test"]);
     }
 
     [Fact]
