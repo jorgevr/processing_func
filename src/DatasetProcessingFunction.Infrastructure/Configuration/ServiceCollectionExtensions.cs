@@ -2,6 +2,7 @@ using Azure;
 using Azure.Identity;
 using Azure.Storage.Blobs;
 using DatasetProcessingFunction.Application.Interfaces;
+using DatasetProcessingFunction.Domain.Services;
 using DatasetProcessingFunction.Infrastructure.Contracts;
 using DatasetProcessingFunction.Infrastructure.SchemaRegistry;
 using DatasetProcessingFunction.Infrastructure.Storage;
@@ -27,6 +28,9 @@ public static class ServiceCollectionExtensions
 
     /// <summary>Polly pipeline guarding writes to the <c>quarantine</c> container (R3.2).</summary>
     public const string QuarantineWritePipeline = "quarantine-write";
+
+    /// <summary>Polly pipeline guarding writes of the quality record under <c>silver/_quality/</c> (R3.9).</summary>
+    public const string QualityWritePipeline = "quality-write";
 
     /// <summary>
     /// Registers the data-account <see cref="BlobServiceClient"/> (keyed
@@ -85,6 +89,7 @@ public static class ServiceCollectionExtensions
         // (412 is a lost ETag race the caller re-reads) so they are never retried.
         services.AddResiliencePipeline(StateWritePipeline, pipeline => pipeline.AddWriteRetry());
         services.AddResiliencePipeline(QuarantineWritePipeline, pipeline => pipeline.AddWriteRetry());
+        services.AddResiliencePipeline(QualityWritePipeline, pipeline => pipeline.AddWriteRetry());
 
         services.AddScoped<IDatasetReader>(sp =>
         {
@@ -113,6 +118,25 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<ResiliencePipelineProvider<string>>(),
                 sp.GetRequiredService<ILogger<QuarantineWriter>>());
         });
+
+        // The quality record schema is loaded eagerly too (R3.9, brief FR-13).
+        var qualityContract = VendoredContractValidator.FromEmbeddedResource(
+            typeof(QualityRecordWriter).Assembly, QualityRecordWriter.EmbeddedResourceName, QualityRecordWriter.ExpectedSchemaId);
+        services.AddScoped<IQualityRecordWriter>(sp =>
+        {
+            var blobClient = sp.GetRequiredKeyedService<BlobServiceClient>(DataStorageKeys.DataStorage);
+            var settings = sp.GetRequiredService<IOptions<DataStorageSettings>>().Value;
+            return new QualityRecordWriter(blobClient, settings.SilverContainer, qualityContract,
+                sp.GetRequiredService<ResiliencePipelineProvider<string>>(),
+                sp.GetRequiredService<ILogger<QualityRecordWriter>>());
+        });
+
+        // Source class by vendor (R3.9, research D10); a bad value fails host start.
+        services.AddOptions<SourceClassSettings>()
+            .Configure(options => options.Classes = SourceClassSettings.Resolve(configuration).Classes)
+            .ValidateOnStart();
+        services.AddSingleton(sp => new QualityAssessor(
+            sp.GetRequiredService<IOptions<SourceClassSettings>>().Value.ClassFor));
 
         return services;
     }

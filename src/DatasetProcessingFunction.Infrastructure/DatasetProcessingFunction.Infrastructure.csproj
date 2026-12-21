@@ -47,6 +47,12 @@
     <EmbeddedResource Include="..\..\schemas\contracts\quarantine-record.v1.json">
       <LogicalName>DatasetProcessingFunction.Infrastructure.Contracts.quarantine-record.v1.json</LogicalName>
     </EmbeddedResource>
+    <!-- PROPOSED by spec 003 (R3.9): not yet a registered contract, so the copy lives next to the
+         code that writes it. QualityRecordSchemaParityTests keeps it byte-identical to
+         specs/003-silver-quarantine-quality/contracts/quality-record.v1.schema.json. -->
+    <EmbeddedResource Include="Contracts\quality-record.v1.json">
+      <LogicalName>DatasetProcessingFunction.Infrastructure.Contracts.quality-record.v1.json</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
 </Project>
