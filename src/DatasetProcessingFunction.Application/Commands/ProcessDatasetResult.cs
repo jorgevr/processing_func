@@ -23,7 +23,7 @@ public abstract record ProcessDatasetResult
     public sealed record Published(int RecordCount, Uri SilverRoot, Uri? QualityUri = null) : ProcessDatasetResult;
 
     /// <summary>The whole file was unusable and went to quarantine; no downstream event.</summary>
-    public sealed record QuarantinedFile(string ReasonCode) : ProcessDatasetResult;
+    public sealed record QuarantinedFile(string ReasonCode, Uri? QualityUri = null) : ProcessDatasetResult;
 
     /// <summary>Nothing was written, for the stated <paramref name="Cause"/>.</summary>
     public sealed record NoOp(NoOpCause Cause) : ProcessDatasetResult;

@@ -47,7 +47,7 @@ public sealed class ProcessDatasetEndToEndTests
             readerMock.Object, writerMock.Object, (quarantineMock ?? new Mock<IQuarantineWriter>()).Object, registryMock.Object,
             mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
             new DataQualityValidator(), new RecordEnricher(), metricsEmitterMock.Object,
-            NullLogger<ProcessDatasetCommandHandler>.Instance);
+            TestQuality.Writer(), new QualityAssessor(), NullLogger<ProcessDatasetCommandHandler>.Instance);
     }
 
     [Fact]
@@ -215,7 +215,7 @@ public sealed class ProcessDatasetEndToEndTests
                 "00-abc123-empty-01"),
             CancellationToken.None);
 
-        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("EMPTY_DATASET"));
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("EMPTY_DATASET", TestQuality.RecordUri));
 
         writerMock.Verify(w => w.WriteAsync(
             It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Never);

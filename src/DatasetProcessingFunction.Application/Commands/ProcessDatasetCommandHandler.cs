@@ -17,6 +17,8 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
     private readonly IDatasetReader _reader;
     private readonly ISilverWriter _writer;
     private readonly IQuarantineWriter _quarantineWriter;
+    private readonly IQualityRecordWriter _qualityWriter;
+    private readonly QualityAssessor _qualityAssessor;
     private readonly ISchemaRegistry _registry;
     private readonly IMediator _mediator;
     private readonly CsvParserService _csvParser;
@@ -39,6 +41,8 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         DataQualityValidator validator,
         RecordEnricher enricher,
         IProcessingMetricsEmitter metricsEmitter,
+        IQualityRecordWriter qualityWriter,
+        QualityAssessor qualityAssessor,
         ILogger<ProcessDatasetCommandHandler> logger)
     {
         _reader = reader ?? throw new ArgumentNullException(nameof(reader));
@@ -51,6 +55,8 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         _validator = validator ?? throw new ArgumentNullException(nameof(validator));
         _enricher = enricher ?? throw new ArgumentNullException(nameof(enricher));
         _metricsEmitter = metricsEmitter ?? throw new ArgumentNullException(nameof(metricsEmitter));
+        _qualityWriter = qualityWriter ?? throw new ArgumentNullException(nameof(qualityWriter));
+        _qualityAssessor = qualityAssessor ?? throw new ArgumentNullException(nameof(qualityAssessor));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -103,15 +109,15 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 }
                 catch (EmptyDatasetException ex)
                 {
-                    return await QuarantineFileAsync(request, ReasonCodes.EmptyDataset, fileBytes, ex, cancellationToken);
+                    return await QuarantineFileAsync(request, ReasonCodes.EmptyDataset, fileBytes, ex, sourceRows: 0, cancellationToken);
                 }
                 catch (UnsupportedEncodingException ex)
                 {
-                    return await QuarantineFileAsync(request, ReasonCodes.UnsupportedEncoding, fileBytes, ex, cancellationToken);
+                    return await QuarantineFileAsync(request, ReasonCodes.UnsupportedEncoding, fileBytes, ex, sourceRows: null, cancellationToken);
                 }
                 catch (UnparseableCsvException ex)
                 {
-                    return await QuarantineFileAsync(request, ReasonCodes.UnparseableCsv, fileBytes, ex, cancellationToken);
+                    return await QuarantineFileAsync(request, ReasonCodes.UnparseableCsv, fileBytes, ex, sourceRows: null, cancellationToken);
                 }
                 parseActivity?.SetTag("record_count", rawRecords.Count);
             }
@@ -153,7 +159,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             {
                 return await QuarantineFileAsync(
                     request, fileRejection.ReasonCode, fileBytes,
-                    new InvalidOperationException(fileRejection.Detail), cancellationToken);
+                    new InvalidOperationException(fileRejection.Detail), validationResult.SourceRows, cancellationToken);
             }
 
             // 5. Reconcile through the aggregate: accepted + rejected + identical duplicates = source rows
@@ -163,6 +169,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
 
             // 6. Transform + Enrich — ingestion_time is the event's, never the clock (research D6)
             IReadOnlyList<DataDatePartition> partitions;
+            IReadOnlyDictionary<string, int> blankCells;
             var recordCount = 0;
             using (var transformActivity = DatasetActivitySource.Source.StartActivity("dataset.transform"))
             {
@@ -175,6 +182,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                         Record: _enricher.Enrich(r, request.DatasetId, request.SchemaVersion, request.IngestionTimestamp)))
                     .ToList();
                 recordCount = enriched.Count;
+                blankCells = _transformer.CountBlankCells(accepted, mapping);
                 partitions = _partitioner.Partition(enriched);
                 job.RecordTransformed(enriched.Select(e => e.Record).ToList());
                 transformActivity?.SetTag("record_count", recordCount);
@@ -200,6 +208,15 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                     request.MappingVersion));
             }
 
+            // Prepare, continued: assess the quality record and validate it against its schema. A
+            // QualityRecordInvalidException leaves nothing behind (R3.9, D14, FR-039).
+            var preparedQuality = _qualityWriter.Prepare(_qualityAssessor.Assess(
+                QualityRunFor(request, source),
+                mapping,
+                validationResult,
+                partitions,
+                blankCells));
+
             // 8. Write Silver by data date (ADR 0001, R3.5) — mapping passed explicitly so the writer
             // builds the schema dynamically (FR-017b). previousPartitions stays empty until T076.
             // Zero partitions (every row rejected) write nothing.
@@ -221,6 +238,15 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 quarantineActivity?.SetTag("dataset_id", request.DatasetId);
                 quarantineActivity?.SetTag("rejected_count", validationResult.Rejected.Count);
                 await _quarantineWriter.WriteRowsAsync(preparedRows, cancellationToken);
+            }
+
+            // Quality record, after silver and quarantine (R3.9)
+            Uri qualityUri;
+            using (var qualityActivity = DatasetActivitySource.Source.StartActivity("dataset.quality.write"))
+            {
+                qualityActivity?.SetTag("dataset_id", request.DatasetId);
+                qualityUri = await _qualityWriter.WriteAsync(preparedQuality, cancellationToken);
+                qualityActivity?.SetTag("quality_uri", qualityUri.ToString());
             }
 
             // 10. Publish downstream notification
@@ -245,7 +271,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 ProcessingDurationMs: sw.ElapsedMilliseconds,
                 BronzePath: silverPath));
 
-            return ProcessDatasetResult.Ok(recordCount, silverPath);
+            return new ProcessDatasetResult.Published(recordCount, silverPath, qualityUri);
         }
         catch (Exception ex)
         {
@@ -261,6 +287,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         string reasonCode,
         byte[] fileBytes,
         Exception cause,
+        int? sourceRows,
         CancellationToken cancellationToken)
     {
         _logger.LogWarning(cause,
@@ -274,8 +301,9 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         if (!Guid.TryParse(request.CorrelationId, out var correlationId))
             correlationId = Guid.NewGuid();
 
+        var source = new SourceIdentity(request.SiteId, request.Category, request.SourceUrl, request.VendorId);
         var prepared = _quarantineWriter.Prepare(new QuarantineRequest(
-            new SourceIdentity(request.SiteId, request.Category, request.SourceUrl, request.VendorId),
+            source,
             checked((int)request.Version),
             request.StoragePath.ToString(),
             QuarantineScope.File,
@@ -287,8 +315,36 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             request.MappingVersion,
             Detail: detail,
             Data: fileBytes));
+
+        // The quality record is also written for a file-level quarantine (FR-039a); it is validated
+        // here, before the first write, like the quarantine record above.
+        var preparedQuality = _qualityWriter.Prepare(
+            _qualityAssessor.AssessFile(QualityRunFor(request, source), reasonCode, sourceRows));
+
         await _quarantineWriter.WriteAsync(prepared, cancellationToken);
 
-        return new ProcessDatasetResult.QuarantinedFile(reasonCode);
+        Uri qualityUri;
+        using (var qualityActivity = DatasetActivitySource.Source.StartActivity("dataset.quality.write"))
+        {
+            qualityActivity?.SetTag("dataset_id", request.DatasetId);
+            qualityUri = await _qualityWriter.WriteAsync(preparedQuality, cancellationToken);
+            qualityActivity?.SetTag("quality_uri", qualityUri.ToString());
+        }
+
+        return new ProcessDatasetResult.QuarantinedFile(reasonCode, qualityUri);
+    }
+
+    private static QualityRunInfo QualityRunFor(ProcessDatasetCommand request, SourceIdentity source)
+    {
+        if (!Guid.TryParse(request.EventId, out var eventId))
+            throw new QualityRecordInvalidException([$"event_id: '{request.EventId}' is not a UUID"]);
+
+        return new QualityRunInfo(
+            source,
+            checked((int)request.Version),
+            Guid.TryParse(request.CorrelationId, out var correlationId) ? correlationId : Guid.NewGuid(),
+            eventId,
+            DateTimeOffset.UtcNow,
+            request.MappingVersion);
     }
 }
