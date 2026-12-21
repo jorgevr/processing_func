@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Application.Notifications;
+using DatasetProcessingFunction.Application.Tracing;
 using DatasetProcessingFunction.Domain.Aggregates;
 using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.Services;
@@ -63,7 +64,10 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         using var logScope = _logger.BeginScope(
             new Dictionary<string, object> { ["CorrelationId"] = request.CorrelationId });
 
-        using var rootActivity = DatasetActivitySource.Source.StartActivity("dataset.process");
+        // R3.8: continue the inbound trace; with no valid traceparent the activity starts a new root.
+        using var rootActivity = TraceContext.TryParse(request.TraceParent, out var parentContext)
+            ? DatasetActivitySource.Source.StartActivity("dataset.process", ActivityKind.Consumer, parentContext)
+            : DatasetActivitySource.Source.StartActivity("dataset.process", ActivityKind.Consumer);
         rootActivity?.SetTag("dataset_id", request.DatasetId);
         rootActivity?.SetTag("vendor_id", request.VendorId);
         rootActivity?.SetTag("correlation_id", request.CorrelationId);  // FR-020 / FR-023
@@ -190,7 +194,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                     request.StoragePath.ToString(),
                     validationResult.Rejected,
                     Guid.TryParse(request.CorrelationId, out var correlationId) ? correlationId : Guid.NewGuid(),
-                    request.TraceParent,
+                    TraceContext.FormatCurrent(request.TraceParent),
                     DateTimeOffset.UtcNow,
                     request.SchemaVersion,
                     request.MappingVersion));
@@ -277,7 +281,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             QuarantineScope.File,
             reasonCode,
             correlationId,
-            request.TraceParent,
+            TraceContext.FormatCurrent(request.TraceParent),
             DateTimeOffset.UtcNow,
             request.SchemaVersion,
             request.MappingVersion,

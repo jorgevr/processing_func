@@ -14,6 +14,7 @@ using Microsoft.Azure.Functions.Worker.OpenTelemetry;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 
@@ -30,6 +31,10 @@ builder.Services.Configure<LoggerFilterOptions>(opts =>
     if (rule is not null)
         opts.Rules.Remove(rule);
 });
+
+// R3.8 (research finding A6): logging scopes (CorrelationId, EventId, MessageId) only reach OpenTelemetry
+// log records when the provider is told to include them.
+builder.Logging.AddOpenTelemetry(o => o.IncludeScopes = true);
 
 // OpenTelemetry — Exporter-only path (no AspNetCore distro, no duplicate request spans — Constitution IX)
 var appInsightsConnStr = builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"];

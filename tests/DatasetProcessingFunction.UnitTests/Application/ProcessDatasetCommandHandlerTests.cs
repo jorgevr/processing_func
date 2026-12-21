@@ -128,6 +128,61 @@ public sealed class ProcessDatasetCommandHandlerTests
             It.IsAny<DatasetBronzeAvailableNotification>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // T048 (R3.8): dataset.process is a Consumer-kind child of the inbound traceparent.
+    [Fact]
+    public async Task Handle_StartsProcessActivityInInboundTrace()
+    {
+        var started = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name == DatasetActivitySource.Source.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStarted = started.Add,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var csvBytes = System.Text.Encoding.UTF8.GetBytes("ts,sid,pwr_kw\n2026-03-15T10:00:00Z,site-1,10.0\n");
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(csvBytes));
+        _writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
+
+        await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        var root = started.Single(a => a.OperationName == "dataset.process");
+        root.TraceId.ToHexString().Should().Be("4bf92f3577b34da6a3ce929d0e0e4736");
+        root.ParentSpanId.ToHexString().Should().Be("00f067aa0ba902b7");
+        root.Kind.Should().Be(ActivityKind.Consumer);
+    }
+
+    // T053 (R3.8, R3.2): quarantine records carry the processing span's trace context.
+    [Fact]
+    public async Task Handle_QuarantineRecord_TraceparentIsInTheProcessingTrace()
+    {
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = s => s.Name == DatasetActivitySource.Source.Name,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var captured = new List<QuarantineRequest>();
+        SetupQuarantine(captured);
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ts,sid,pwr_kw\n")));
+
+        await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        var traceparent = captured.Should().ContainSingle().Subject.Traceparent;
+        traceparent.Should().StartWith("00-4bf92f3577b34da6a3ce929d0e0e4736-");
+        traceparent.Should().NotBe("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"); // the span is the processing span
+    }
+
     [Fact]
     public async Task Handle_ValidDataset_PublishesBronzeAvailableNotification()
     {
