@@ -130,10 +130,9 @@ public sealed class CorrelationLoggingTests
         quarantine.Setup(q => q.WriteAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new QuarantineWriteResult(new Uri("http://127.0.0.1:10000/devstoreaccount1/quarantine/x/reason.json")));
         var metrics = new Mock<IProcessingMetricsEmitter>();
-        var inner = new Mock<IMediator>();
 
         var handler = new ProcessDatasetCommandHandler(
-            reader.Object, silver.Object, quarantine.Object, registry.Object, inner.Object,
+            reader.Object, silver.Object, quarantine.Object, registry.Object, new CapturingValidatedPublisher(),
             new CsvParserService(), new SchemaTransformer(), new DataQualityValidator(), new RecordEnricher(),
             metrics.Object, TestQuality.Writer(), new QualityAssessor(), loggers.CreateLogger<ProcessDatasetCommandHandler>());
 

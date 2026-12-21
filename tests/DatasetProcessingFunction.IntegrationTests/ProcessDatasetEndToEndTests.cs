@@ -39,13 +39,13 @@ public sealed class ProcessDatasetEndToEndTests
         Mock<IDatasetReader> readerMock,
         Mock<ISilverWriter> writerMock,
         Mock<ISchemaRegistry> registryMock,
-        Mock<MediatR.IMediator> mediatorMock,
+        CapturingValidatedPublisher publisher,
         Mock<IQuarantineWriter>? quarantineMock = null)
     {
         var metricsEmitterMock = new Mock<IProcessingMetricsEmitter>();
         return new ProcessDatasetCommandHandler(
             readerMock.Object, writerMock.Object, (quarantineMock ?? new Mock<IQuarantineWriter>()).Object, registryMock.Object,
-            mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
+            publisher, new CsvParserService(), new SchemaTransformer(),
             new DataQualityValidator(), new RecordEnricher(), metricsEmitterMock.Object,
             TestQuality.Writer(), new QualityAssessor(), NullLogger<ProcessDatasetCommandHandler>.Instance);
     }
@@ -68,11 +68,9 @@ public sealed class ProcessDatasetEndToEndTests
         registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMapping());
 
-        var mediatorMock = new Mock<MediatR.IMediator>();
-        mediatorMock.Setup(m => m.Publish(It.IsAny<object>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
+        var publisher = new CapturingValidatedPublisher();
 
-        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
+        var handler = BuildHandler(readerMock, writerMock, registryMock, publisher);
 
         var result = await handler.Handle(
             TestCommands.Create(
@@ -83,6 +81,12 @@ public sealed class ProcessDatasetEndToEndTests
             CancellationToken.None);
 
         result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(5);
+        // T069 (R3.9, R3.8): one event per successful run, correlated to the inbound event.
+        var evt = publisher.Published.Should().ContainSingle().Subject;
+        evt.RecordCount.Should().Be(5);
+        evt.CorrelationId.Should().Be("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
+        evt.QualityRef.Should().Be(TestQuality.RecordUri);
+        evt.SilverPath.AbsoluteUri.Should().EndWith("/silver/9068_ac_power/");
         writerMock.Verify(w => w.WriteAsync(
             It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()), Times.Once);
     }
@@ -115,8 +119,8 @@ public sealed class ProcessDatasetEndToEndTests
         registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMapping());
 
-        var mediatorMock = new Mock<MediatR.IMediator>();
-        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock, quarantineMock);
+        var publisher = new CapturingValidatedPublisher();
+        var handler = BuildHandler(readerMock, writerMock, registryMock, publisher, quarantineMock);
 
         var result = await handler.Handle(
             TestCommands.Create(
@@ -166,8 +170,8 @@ public sealed class ProcessDatasetEndToEndTests
         registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMapping());
 
-        var mediatorMock = new Mock<MediatR.IMediator>();
-        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock, quarantineMock);
+        var publisher = new CapturingValidatedPublisher();
+        var handler = BuildHandler(readerMock, writerMock, registryMock, publisher, quarantineMock);
 
         var result = await handler.Handle(
             TestCommands.Create(
@@ -204,8 +208,8 @@ public sealed class ProcessDatasetEndToEndTests
         registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMapping());
 
-        var mediatorMock = new Mock<MediatR.IMediator>();
-        var handler = BuildHandler(readerMock, writerMock, registryMock, mediatorMock);
+        var publisher = new CapturingValidatedPublisher();
+        var handler = BuildHandler(readerMock, writerMock, registryMock, publisher);
 
         var result = await handler.Handle(
             TestCommands.Create(

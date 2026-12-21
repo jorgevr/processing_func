@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using DatasetProcessingFunction.Application.Commands;
 using DatasetProcessingFunction.Application.Interfaces;
-using DatasetProcessingFunction.Application.Notifications;
+using DatasetProcessingFunction.Application.Events;
 using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.Models;
 using DatasetProcessingFunction.Domain.Services;
@@ -9,7 +9,6 @@ using DatasetProcessingFunction.Domain.Telemetry;
 using DatasetProcessingFunction.Domain.ValueObjects;
 using DatasetProcessingFunction.UnitTests.Fakes;
 using FluentAssertions;
-using MediatR;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -21,7 +20,9 @@ public sealed class ProcessDatasetCommandHandlerTests
     private readonly Mock<ISilverWriter> _writerMock = new();
     private readonly Mock<IQuarantineWriter> _quarantineMock = new();
     private readonly Mock<ISchemaRegistry> _registryMock = new();
-    private readonly Mock<IMediator> _mediatorMock = new();
+    private readonly Mock<IDatasetValidatedPublisher> _publisherMock = new();
+    private readonly List<DatasetValidatedEvent> _prepared = [];
+    private readonly List<DatasetValidatedEvent> _published = [];
     private readonly Mock<IProcessingMetricsEmitter> _metricsEmitterMock = new();
     private readonly Mock<IQualityRecordWriter> _qualityMock = new();
     private readonly List<QualityAssessment> _assessments = [];
@@ -37,6 +38,20 @@ public sealed class ProcessDatasetCommandHandlerTests
                 _order.Add("quality.prepare");
                 return new PreparedQualityRecord(a.Source, a.Version, "{}", QualityUri);
             });
+        _publisherMock.Setup(p => p.Prepare(It.IsAny<DatasetValidatedEvent>()))
+            .Returns((DatasetValidatedEvent e) =>
+            {
+                _prepared.Add(e);
+                _order.Add("event.prepare");
+                return new PreparedDatasetValidatedEvent(e, "{}");
+            });
+        _publisherMock.Setup(p => p.PublishAsync(It.IsAny<PreparedDatasetValidatedEvent>(), It.IsAny<CancellationToken>()))
+            .Returns((PreparedDatasetValidatedEvent e, CancellationToken _) =>
+            {
+                _published.Add(e.Event);
+                _order.Add("event.publish");
+                return Task.CompletedTask;
+            });
         _qualityMock.Setup(q => q.WriteAsync(It.IsAny<PreparedQualityRecord>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
@@ -47,7 +62,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
     private ProcessDatasetCommandHandler BuildHandler(DataQualityValidator? validator = null) =>
         new(_readerMock.Object, _writerMock.Object, _quarantineMock.Object, _registryMock.Object,
-            _mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
+            _publisherMock.Object, new CsvParserService(), new SchemaTransformer(),
             validator ?? new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
             _qualityMock.Object, new QualityAssessor(),
             NullLogger<ProcessDatasetCommandHandler>.Instance);
@@ -146,8 +161,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         request.Traceparent.Should().Be("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01");
         _quarantineMock.Verify(q => q.WriteAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()), Times.Once);
         _writerMock.VerifyNoOtherCalls();
-        _mediatorMock.Verify(m => m.Publish(
-            It.IsAny<DatasetBronzeAvailableNotification>(), It.IsAny<CancellationToken>()), Times.Never);
+        _published.Should().BeEmpty();
     }
 
     // T048 (R3.8): dataset.process is a Consumer-kind child of the inbound traceparent.
@@ -205,24 +219,128 @@ public sealed class ProcessDatasetCommandHandlerTests
         traceparent.Should().NotBe("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"); // the span is the processing span
     }
 
-    [Fact]
-    public async Task Handle_ValidDataset_PublishesBronzeAvailableNotification()
+    private void SetupHappyPath(string csv = "ts,sid,pwr_kw\n2026-03-15T10:00:00Z,site-1,10.0\n")
     {
-        var csvContent = "ts,sid,pwr_kw\n2026-03-15T10:00:00Z,site-1,10.0\n";
-        var csvBytes = System.Text.Encoding.UTF8.GetBytes(csvContent);
-
+        var csvBytes = System.Text.Encoding.UTF8.GetBytes(csv);
         _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
             .ReturnsAsync(BuildMapping());
         _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream(csvBytes));
         _writerMock.Setup(w => w.WriteAsync(
                 It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new SilverWriteResult(new Uri("https://onelake.dfs.fabric.microsoft.com/bronze/data.parquet"), [], 0));
+            .Returns(() =>
+            {
+                _order.Add("silver.write");
+                return Task.FromResult(new SilverWriteResult(new Uri("https://store.blob.core.windows.net/silver/9068_ac_power/"), [], 0));
+            });
+        SetupQuarantine([]);
+    }
+
+    // T065 (R3.9, R3.8)
+    [Fact]
+    public async Task Handle_ValidDataset_PublishesOneEvent_ThatIsTheSamePreparedBeforeTheFirstWrite()
+    {
+        SetupHappyPath();
 
         await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
-        _mediatorMock.Verify(m => m.Publish(
-            It.IsAny<DatasetBronzeAvailableNotification>(), It.IsAny<CancellationToken>()), Times.Once);
+        _published.Should().ContainSingle();
+        _published[0].Should().BeSameAs(_prepared.Single());
+        _order.Should().Equal("quality.prepare", "event.prepare", "silver.write", "quality.write", "event.publish");
+    }
+
+    [Fact]
+    public async Task Handle_ValidDataset_EventCarriesPartitionRoot_RecordCount_QualityRef_AndInboundCorrelation()
+    {
+        SetupHappyPath();
+        var command = BuildCommand();
+
+        await BuildHandler().Handle(command, CancellationToken.None);
+
+        var evt = _published.Should().ContainSingle().Subject;
+        evt.SilverPath.AbsoluteUri.Should().Be("https://store.blob.core.windows.net/silver/9068_ac_power/");
+        evt.RecordCount.Should().Be(1);
+        evt.QualityRef.Should().Be(QualityUri);
+        evt.CorrelationId.Should().Be(command.CorrelationId);
+        evt.DatasetId.Should().Be("9068_ac_power");
+        evt.SourceVendor.Should().Be("vendor-abc");
+        evt.SchemaVersion.Should().Be("v2");
+        evt.Id.Should().Be(EventIdFactory.ForDatasetValidated(command.EventId));
+    }
+
+    [Fact]
+    public async Task Handle_SilverWriteFails_PublishesNothing()
+    {
+        SetupHappyPath();
+        _writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("boom"));
+
+        var act = async () => await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<IOException>();
+        _published.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Handle_QualityWriteFails_PublishesNothing()
+    {
+        SetupHappyPath();
+        _qualityMock.Setup(q => q.WriteAsync(It.IsAny<PreparedQualityRecord>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("boom"));
+
+        var act = async () => await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<IOException>();
+        _published.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Handle_FileLevelQuarantine_PublishesNothing_AndPreparesNoEvent()
+    {
+        var captured = new List<QuarantineRequest>();
+        SetupQuarantine(captured);
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ts,sid,pwr_kw\n")));
+
+        await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        _prepared.Should().BeEmpty();
+        _published.Should().BeEmpty();
+    }
+
+    // T097 (R3.9): Prepare builds and validates both records before the first write.
+    [Fact]
+    public async Task Handle_QualityRecordInvalid_Throws_WithNothingWrittenOrPublished()
+    {
+        SetupHappyPath();
+        _qualityMock.Setup(q => q.Prepare(It.IsAny<QualityAssessment>()))
+            .Throws(new QualityRecordInvalidException(["series: required"]));
+
+        var act = async () => await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<QualityRecordInvalidException>();
+        _order.Should().BeEmpty();
+        _prepared.Should().BeEmpty();
+        _published.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Handle_OutboundEventInvalid_Throws_WithNothingWrittenOrPublished()
+    {
+        SetupHappyPath();
+        _publisherMock.Setup(p => p.Prepare(It.IsAny<DatasetValidatedEvent>()))
+            .Throws(new OutboundEventInvalidException(["data.silver_path: pattern mismatch"]));
+
+        var act = async () => await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<OutboundEventInvalidException>();
+        _order.Should().Equal("quality.prepare");
+        _published.Should().BeEmpty();
+        _quarantineMock.Verify(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()), Times.Never);
+        _qualityMock.Verify(q => q.WriteAsync(It.IsAny<PreparedQualityRecord>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -515,8 +633,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         result.Should().BeOfType<ProcessDatasetResult.Published>().Which.RecordCount.Should().Be(0);
         _silverPartitions.Should().ContainSingle().Which.Should().BeEmpty();
         _rowRequests.Should().ContainSingle().Which.Rejected.Should().HaveCount(2);
-        _mediatorMock.Verify(m => m.Publish(
-            It.Is<DatasetBronzeAvailableNotification>(n => n.RecordCount == 0), It.IsAny<CancellationToken>()), Times.Once);
+        _published.Should().ContainSingle().Which.RecordCount.Should().Be(0);
     }
 
     [Fact]
@@ -565,8 +682,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         (thrown.SourceRows, thrown.Accepted, thrown.Rejected, thrown.IdenticalDuplicates).Should().Be((3, 1, 1, 0));
         _store.IsEmpty.Should().BeTrue("a mismatch is found before the first write");
         _calls.Should().BeEmpty();
-        _mediatorMock.Verify(m => m.Publish(
-            It.IsAny<DatasetBronzeAvailableNotification>(), It.IsAny<CancellationToken>()), Times.Never);
+        _published.Should().BeEmpty();
         _metricsEmitterMock.Verify(m => m.Emit(It.IsAny<ProcessingMetrics>()), Times.Never);
     }
 
@@ -696,7 +812,8 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
-        _order.Should().Equal("quarantine.prepare", "quality.prepare", "silver.write", "quarantine.write", "quality.write");
+        _order.Should().Equal(
+            "quarantine.prepare", "quality.prepare", "event.prepare", "silver.write", "quarantine.write", "quality.write", "event.publish");
     }
 
     [Fact]

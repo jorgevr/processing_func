@@ -12,6 +12,7 @@
     "SourceClasses__PVDAQ": "historical-static",
     "SCHEMA_REGISTRY_BLOB_CONNECTION": "UseDevelopmentStorage=true",
     "SCHEMA_REGISTRY_CONTAINER": "schema-registry",
+    "SERVICEBUS_VALIDATED_QUEUE_NAME": "dataset-validated",
     "SERVICEBUS_TOPIC_NAME": "dataset-events",
     "SERVICEBUS_SUBSCRIPTION_NAME": "dataset-processing",
     "OTEL_SERVICE_NAME": "dataset-processing-func-local",

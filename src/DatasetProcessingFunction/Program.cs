@@ -6,6 +6,7 @@ using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Domain.Services;
 using DatasetProcessingFunction.Domain.Telemetry;
 using DatasetProcessingFunction.Infrastructure.Configuration;
+using DatasetProcessingFunction.Infrastructure.Contracts;
 using DatasetProcessingFunction.Infrastructure.Messaging;
 using DatasetProcessingFunction.Infrastructure.Telemetry;
 using Microsoft.Azure.Functions.Worker;
@@ -77,11 +78,11 @@ else
 }
 builder.Services.AddSingleton(sbClient);
 
-// Queue sender for downstream Bronze-available events (FR-025, Basic tier = queues only)
+// Queue sender for downstream dataset-validated events (R3.9, Basic tier = queues only)
 builder.Services.AddSingleton(sp =>
 {
-    var queueName = builder.Configuration["SERVICEBUS_BRONZE_QUEUE_NAME"]
-        ?? throw new InvalidOperationException("SERVICEBUS_BRONZE_QUEUE_NAME is required.");
+    var queueName = builder.Configuration["SERVICEBUS_VALIDATED_QUEUE_NAME"]
+        ?? throw new InvalidOperationException("SERVICEBUS_VALIDATED_QUEUE_NAME is required.");
     return sp.GetRequiredService<ServiceBusClient>().CreateSender(queueName);
 });
 
@@ -93,7 +94,16 @@ builder.Services.AddSingleton(sp =>
 builder.Services.AddDataStorage(builder.Configuration);
 builder.Services.AddSchemaRegistry(builder.Configuration);
 
-builder.Services.AddScoped<IEventPublisher, ServiceBusEventPublisher>();
+// R3.9: the outbound dataset-validated contract is loaded eagerly, like the other vendored schemas, so a
+// missing or stale copy fails host start rather than the first successful file.
+var validatedContract = VendoredContractValidator.FromEmbeddedResource(
+    typeof(ServiceBusDatasetValidatedPublisher).Assembly,
+    ServiceBusDatasetValidatedPublisher.EmbeddedResourceName,
+    ServiceBusDatasetValidatedPublisher.ExpectedSchemaId);
+builder.Services.AddScoped<IDatasetValidatedPublisher>(sp => new ServiceBusDatasetValidatedPublisher(
+    sp.GetRequiredService<ServiceBusSender>(),
+    validatedContract,
+    sp.GetRequiredService<ILogger<ServiceBusDatasetValidatedPublisher>>()));
 // R3.7: validates inbound solar.pvdaq.dataset.available.v1 envelopes against the vendored
 // contract before ProcessDatasetFunction deserialises them.
 // R3.7b: AddDatasetEventValidator constructs the validator eagerly, right here, rather than
