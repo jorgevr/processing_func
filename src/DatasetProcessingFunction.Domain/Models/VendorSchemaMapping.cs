@@ -9,9 +9,13 @@ public sealed class VendorSchemaMapping
     public List<ColumnMapping> ColumnMappings { get; set; } = new();
     public List<string> RequiredFields { get; set; } = new();
     // When true: column-header check is skipped and any column not in ColumnMappings is
-    // preserved as a raw string in Bronze. Allows a single schema to handle datasets
+    // preserved as a raw string in Silver. Allows a single schema to handle datasets
     // from the same vendor that share required fields but have varying measurement columns.
     public bool PassThroughUnmapped { get; set; } = false;
+
+    // Optional lower bound for the mapped timestamp: an earlier value is TIMESTAMP_OUT_OF_RANGE
+    // (spec 003 research D7). Absent (null) in PVDAQ-v1.json.
+    public DateTimeOffset? EarliestTimestamp { get; set; }
 }
 
 public sealed record ColumnMapping(

@@ -23,6 +23,10 @@ public sealed class SchemaTransformer
                 if (!record.Fields.TryGetValue(colMap.VendorColumn, out var rawValue))
                     continue;
 
+                // A blank numeric cell is a missing value: no entry, so the Silver writer emits null (R3.4, D7).
+                if (IsNumeric(colMap.DataType) && string.IsNullOrWhiteSpace(rawValue))
+                    continue;
+
                 object typedValue = ConvertField(rawValue, colMap.DataType, colMap.UnitConversion);
                 canonicalFields[colMap.CanonicalField] = typedValue;
 
@@ -55,6 +59,9 @@ public sealed class SchemaTransformer
 
         return result;
     }
+
+    private static bool IsNumeric(string dataType) =>
+        dataType.ToLowerInvariant() is "decimal" or "double" or "float" or "int" or "integer" or "long";
 
     private static object ConvertField(string rawValue, string dataType, string? unitConversion)
     {

@@ -252,4 +252,98 @@ public sealed class QuarantineWriterTests
         act.Should().Throw<QuarantineRecordInvalidException>();
         store.IsEmpty.Should().BeTrue();
     }
+
+    // ---- T044: row scope built from the rejected rows (R3.4, research D8, D13) ----
+
+    private static RejectedRow Rejected(int parserIndex, string code, params (string Key, string Value)[] fields) =>
+        new(new RawRecord(parserIndex, fields.ToDictionary(f => f.Key, f => f.Value)),
+            new RowRejection(parserIndex - 1, code, "pwr_kw", "NumericParse", "bad value"));
+
+    private static RowQuarantineRequest RowsRequest(SourceIdentity? source = null, params RejectedRow[] rows) =>
+        new(source ?? Source(), 1, "http://bronze/9068/x.csv", rows, Correlation, Traceparent, At,
+            SchemaVersion: "v2", MappingVersion: "v1");
+
+    [Fact]
+    public async Task WriteRowsAsync_WritesRowsCsvVerbatimWithRowIndexAndReasonCode_AndRowScopeReason()
+    {
+        var (writer, store, _) = NewWriter();
+        var src = Source();
+        var request = RowsRequest(src,
+            Rejected(3, "TYPE_MISMATCH", ("ts", "2026-03-15T10:02:00Z"), ("sid", "site, \"one\""), ("pwr_kw", "n/a")),
+            Rejected(2, "TYPE_MISMATCH", ("ts", "2026-03-15T10:01:00Z"), ("sid", "site-1"), ("pwr_kw", "")));
+
+        var result = await writer.WriteRowsAsync(writer.PrepareRows(request));
+
+        store.List().Should().BeEquivalentTo([Prefix(src, 1) + "reason.json", Prefix(src, 1) + "rows.csv"]);
+        store.GetText(Prefix(src, 1) + "rows.csv").Should().Be(
+            "ts,sid,pwr_kw,_row_index,_reason_code\n" +
+            "2026-03-15T10:01:00Z,site-1,,1,TYPE_MISMATCH\n" +
+            "2026-03-15T10:02:00Z,\"site, \"\"one\"\"\",n/a,2,TYPE_MISMATCH\n");
+
+        using var doc = JsonDocument.Parse(store.GetText(Prefix(src, 1) + "reason.json")!);
+        var r = doc.RootElement;
+        r.GetProperty("scope").GetString().Should().Be("row");
+        r.GetProperty("reason_code").GetString().Should().Be("TYPE_MISMATCH");
+        r.GetProperty("record_count").GetInt32().Should().Be(2);
+        r.GetProperty("data_path").GetString().Should().Be($"{ContainerUri}/{Prefix(src, 1)}rows.csv");
+        var rows = r.GetProperty("rows");
+        rows.GetArrayLength().Should().Be(2);
+        rows[0].GetProperty("row_index").GetInt32().Should().Be(1);
+        rows[0].GetProperty("field").GetString().Should().Be("pwr_kw");
+        rows[0].GetProperty("rule").GetString().Should().Be("NumericParse");
+        result.ReasonUri.Should().Be(new Uri($"{ContainerUri}/{Prefix(src, 1)}reason.json"));
+    }
+
+    [Fact]
+    public void PrepareRows_MixedReasons_UseSchemaValidationFailedAsTheRecordCode_AndKeepPerRowCodes()
+    {
+        var (writer, _, _) = NewWriter();
+
+        var prepared = writer.PrepareRows(RowsRequest(null,
+            Rejected(1, "TYPE_MISMATCH", ("a", "1")),
+            Rejected(2, "VALUE_OUT_OF_RANGE", ("a", "2"))));
+
+        using var doc = JsonDocument.Parse(prepared.ReasonJson);
+        doc.RootElement.GetProperty("reason_code").GetString().Should().Be("SCHEMA_VALIDATION_FAILED");
+        doc.RootElement.GetProperty("rows").EnumerateArray()
+            .Select(e => e.GetProperty("reason_code").GetString())
+            .Should().Equal("TYPE_MISMATCH", "VALUE_OUT_OF_RANGE");
+        prepared.Scope.Should().Be(QuarantineScope.Row);
+    }
+
+    [Fact]
+    public void PrepareRows_CapsListedRowsAt100_ButKeepsTheTrueCountAndAllRowsInTheCsv()
+    {
+        var (writer, _, _) = NewWriter();
+        var rows = Enumerable.Range(1, 150).Select(i => Rejected(i, "TYPE_MISMATCH", ("a", i.ToString()))).ToArray();
+
+        var prepared = writer.PrepareRows(RowsRequest(null, rows));
+
+        using var doc = JsonDocument.Parse(prepared.ReasonJson);
+        doc.RootElement.GetProperty("record_count").GetInt32().Should().Be(150);
+        doc.RootElement.GetProperty("rows").GetArrayLength().Should().Be(100);
+        Encoding.UTF8.GetString(prepared.Data.Span).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Should().HaveCount(151);
+    }
+
+    [Fact]
+    public void PrepareRows_WithNoRejectedRows_Throws()
+    {
+        var (writer, _, _) = NewWriter();
+
+        var act = () => writer.PrepareRows(RowsRequest(null));
+
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task WriteRowsAsync_RefusesAFilePreparedRecord()
+    {
+        var (writer, store, _) = NewWriter();
+
+        var act = () => writer.WriteRowsAsync(writer.Prepare(FileRequest()));
+
+        await act.Should().ThrowAsync<ArgumentException>();
+        store.IsEmpty.Should().BeTrue();
+    }
 }

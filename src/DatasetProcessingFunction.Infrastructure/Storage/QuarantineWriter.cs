@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Azure.Storage.Blobs;
 using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Domain.Exceptions;
+using DatasetProcessingFunction.Domain.ValueObjects;
 using DatasetProcessingFunction.Infrastructure.Configuration;
 using Microsoft.Extensions.Logging;
 using Polly;
@@ -120,6 +121,67 @@ public sealed class QuarantineWriter : IQuarantineWriter
 
         return new PreparedQuarantine(request.Source, request.Version, request.Scope, json, request.Data);
     }
+
+    public PreparedQuarantine PrepareRows(RowQuarantineRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Rejected.Count == 0)
+            throw new ArgumentException("At least one rejected row is required for a row-scope record.", nameof(request));
+
+        var rejected = request.Rejected.OrderBy(r => r.Row.RowIndex).ToList();
+        var codes = rejected.Select(r => r.Why.ReasonCode).Distinct().ToList();
+
+        return Prepare(new QuarantineRequest(
+            request.Source,
+            request.Version,
+            request.SourceUri,
+            QuarantineScope.Row,
+            codes.Count == 1 ? codes[0] : ReasonCodes.SchemaValidationFailed,
+            request.CorrelationId,
+            request.Traceparent,
+            request.QuarantinedAt,
+            request.SchemaVersion,
+            request.MappingVersion,
+            RecordCount: rejected.Count,
+            Rows: rejected
+                .Select(r => new QuarantineRowFailure(
+                    r.Why.RowIndex, r.Why.ReasonCode, r.Why.Field, r.Why.Rule, r.Why.Detail))
+                .ToList(),
+            Data: BuildRowsCsv(rejected)));
+    }
+
+    public Task<QuarantineWriteResult> WriteRowsAsync(
+        PreparedQuarantine prepared, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(prepared);
+        if (prepared.Scope != QuarantineScope.Row)
+            throw new ArgumentException("WriteRowsAsync takes a row-scope record.", nameof(prepared));
+
+        return WriteAsync(prepared, cancellationToken);
+    }
+
+    // rows.csv: the original cells verbatim, in header order, then _row_index (zero-based) and _reason_code.
+    private static byte[] BuildRowsCsv(IReadOnlyList<RejectedRow> rejected)
+    {
+        var columns = rejected[0].Row.Fields.Keys.ToList();
+        foreach (var extra in rejected.SelectMany(r => r.Row.Fields.Keys).Except(columns))
+            columns.Add(extra);
+
+        var csv = new StringBuilder();
+        csv.Append(string.Join(',', columns.Select(CsvCell))).Append(",_row_index,_reason_code\n");
+        foreach (var row in rejected)
+        {
+            foreach (var column in columns)
+                csv.Append(CsvCell(row.Row.Fields.TryGetValue(column, out var value) ? value : string.Empty)).Append(',');
+            csv.Append(row.Why.RowIndex.ToString(System.Globalization.CultureInfo.InvariantCulture))
+               .Append(',').Append(CsvCell(row.Why.ReasonCode)).Append('\n');
+        }
+
+        return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(csv.ToString());
+    }
+
+    private static string CsvCell(string value) =>
+        value.IndexOfAny([',', '"', '\r', '\n']) < 0 ? value : $"\"{value.Replace("\"", "\"\"")}\"";
 
     public async Task<QuarantineWriteResult> WriteAsync(
         PreparedQuarantine prepared, CancellationToken cancellationToken = default)

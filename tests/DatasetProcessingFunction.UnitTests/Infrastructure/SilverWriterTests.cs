@@ -117,6 +117,26 @@ public sealed class SilverWriterTests
         arr[1].Should().BeNull();
     }
 
+    [Theory]
+    [InlineData("decimal", typeof(decimal?[]))]
+    [InlineData("double", typeof(double?[]))]
+    [InlineData("float", typeof(float?[]))]
+    [InlineData("int", typeof(int?[]))]
+    [InlineData("long", typeof(long?[]))]
+    public void BuildColumnArray_BlankNumericCell_IsWrittenAsNull_NeverZero(string dataType, Type arrayType)
+    {
+        // A blank numeric cell reaches the writer as an absent field (T043, research D7).
+        var records = new List<CanonicalRecord>
+        {
+            new("s1", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "d1", "v2", new Dictionary<string, object>())
+        };
+
+        var result = SilverWriter.BuildColumnArray(records, "power_w", dataType);
+
+        result.Should().BeAssignableTo(arrayType);
+        result.GetValue(0).Should().BeNull();
+    }
+
     [Fact]
     public void BuildSchema_PassThroughMode_ExtraColumnsAddedAsStringFields()
     {

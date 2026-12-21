@@ -5,303 +5,285 @@ using FluentAssertions;
 
 namespace DatasetProcessingFunction.UnitTests.Domain;
 
+/// <summary>T033: the validator returns a partition of accepted and rejected rows (R3.4, research D7, D8).</summary>
 public sealed class DataQualityValidatorTests
 {
-    private readonly DataQualityValidator _sut = new();
+    private static readonly DateTimeOffset Now = new(2026, 3, 15, 12, 0, 0, TimeSpan.Zero);
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private static DataQualityValidator Sut(int toleranceMinutes = 0) =>
+        new(toleranceMinutes, new FixedTimeProvider(Now));
 
     private static VendorSchemaMapping BuildMapping(
-        decimal? minPower = null, decimal? maxPower = null) => new()
+        decimal? minPower = null, decimal? maxPower = null, DateTimeOffset? earliest = null) => new()
         {
             VendorId = "vendor-abc",
             SchemaVersion = "v2",
             Delimiter = ',',
             Encoding = "UTF-8",
             ColumnMappings =
-        [
-            new ColumnMapping("ts", "timestamp", "datetime", null),
-            new ColumnMapping("sid", "site_id", "string", null),
-            new ColumnMapping("pwr_kw", "power_w", "decimal", "kw_to_w", minPower, maxPower)
-        ],
-            RequiredFields = ["ts", "sid"]
+            [
+                new ColumnMapping("ts", "timestamp", "datetime", null),
+                new ColumnMapping("sid", "site_id", "string", null),
+                new ColumnMapping("pwr_kw", "power_w", "decimal", "kw_to_w", minPower, maxPower)
+            ],
+            RequiredFields = ["ts", "sid"],
+            EarliestTimestamp = earliest,
         };
 
-    [Fact]
-    public void Validate_AllFieldsPresent_ReturnsSuccess()
-    {
-        var records = new List<RawRecord>
+    private static RawRecord Row(int index, string ts, string sid, string pwr) =>
+        new(index, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "100.5"
-            }),
-            new(2, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:01:00Z",
-                ["sid"] = "site-2",
-                ["pwr_kw"] = "200.0"
-            })
-        };
+            ["ts"] = ts,
+            ["sid"] = sid,
+            ["pwr_kw"] = pwr,
+        });
 
-        var result = _sut.Validate(records, BuildMapping());
-
-        result.IsSuccess.Should().BeTrue();
-        result.PassCount.Should().Be(2);
-        result.FailCount.Should().Be(0);
-        result.Failures.Should().BeEmpty();
+    private static void AssertSingleRejection(
+        ValidationResult result, string code, string field, int zeroBasedIndex)
+    {
+        result.FileRejection.Should().BeNull();
+        result.Accepted.Should().BeEmpty();
+        var rejected = result.Rejected.Should().ContainSingle().Subject;
+        rejected.Why.ReasonCode.Should().Be(code);
+        rejected.Why.Field.Should().Be(field);
+        rejected.Why.RowIndex.Should().Be(zeroBasedIndex);
     }
 
     [Fact]
-    public void Validate_MissingTimestamp_ReturnsFailureWithRequiredFieldRule()
+    public void Validate_AllRowsValid_AcceptsAll()
     {
-        var records = new List<RawRecord>
+        var records = new[]
         {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "10.5"
-            })
+            Row(1, "2026-03-15T10:00:00Z", "site-1", "100.5"),
+            Row(2, "2026-03-15T10:01:00Z", "site-2", "200.0"),
         };
 
-        var result = _sut.Validate(records, BuildMapping());
+        var result = Sut().Validate(records, BuildMapping());
 
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().ContainSingle(f =>
-            f.Rule == "RequiredField" && f.FieldName == "ts" && f.RowIndex == 1);
+        result.Accepted.Should().HaveCount(2);
+        result.Rejected.Should().BeEmpty();
+        result.IdenticalDuplicates.Should().Be(0);
+        result.SourceRows.Should().Be(2);
+        result.FileRejection.Should().BeNull();
     }
 
     [Fact]
-    public void Validate_InvalidNumericValue_ReturnsFailureWithNumericParseRule()
+    public void Validate_MixedRows_PartitionsAcceptedAndRejectedWithPerRowReasons()
     {
-        var records = new List<RawRecord>
+        var records = new[]
         {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "not-a-number"
-            })
+            Row(1, "2026-03-15T10:00:00Z", "site-1", "1"),
+            Row(2, "2026-03-15T10:01:00Z", "site-1", "abc"),
+            Row(3, "", "site-1", "3"),
+            Row(4, "2026-03-15T10:03:00Z", "site-1", "4"),
         };
 
-        var result = _sut.Validate(records, BuildMapping());
+        var result = Sut().Validate(records, BuildMapping());
 
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().ContainSingle(f =>
-            f.Rule == "NumericParse" && f.FieldName == "pwr_kw" && f.RowIndex == 1);
+        result.Accepted.Select(r => r.RowIndex).Should().Equal(1, 4);
+        result.Rejected.Select(r => (r.Why.RowIndex, r.Why.ReasonCode)).Should().Equal(
+            (1, ReasonCodes.TypeMismatch),
+            (2, ReasonCodes.MissingRequiredField));
+        result.Rejected.Select(r => r.Row.RowIndex).Should().Equal(2, 3);
+        result.SourceRows.Should().Be(4);
     }
 
     [Fact]
-    public void Validate_ValueBelowMinimum_ReturnsNumericRangeFailure()
+    public void Validate_RejectedRowIndex_IsZeroBased()
     {
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "-1.0"
-            })
-        };
+        var result = Sut().Validate([Row(1, "", "site-1", "1")], BuildMapping());
 
-        var result = _sut.Validate(records, BuildMapping(minPower: 0m));
+        result.Rejected.Should().ContainSingle().Which.Why.RowIndex.Should().Be(0);
+    }
 
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().ContainSingle(f =>
-            f.Rule == "NumericRange" && f.FieldName == "pwr_kw" && f.RowIndex == 1);
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Validate_BlankOptionalNumericCell_IsAcceptedAsNull(string blank)
+    {
+        var result = Sut().Validate([Row(1, "2026-03-15T10:00:00Z", "site-1", blank)], BuildMapping());
+
+        result.Rejected.Should().BeEmpty();
+        result.Accepted.Should().ContainSingle();
     }
 
     [Fact]
-    public void Validate_ValueAboveMaximum_ReturnsNumericRangeFailure()
+    public void Validate_PresentNonNumericCell_IsTypeMismatch()
     {
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "1001.0"
-            })
-        };
+        var result = Sut().Validate([Row(1, "2026-03-15T10:00:00Z", "site-1", "n/a")], BuildMapping());
 
-        var result = _sut.Validate(records, BuildMapping(maxPower: 1000m));
+        AssertSingleRejection(result, ReasonCodes.TypeMismatch, "pwr_kw", 0);
+        result.Rejected[0].Why.Rule.Should().Be("NumericParse");
+    }
 
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().ContainSingle(f =>
-            f.Rule == "NumericRange" && f.FieldName == "pwr_kw" && f.RowIndex == 1);
+    [Fact]
+    public void Validate_BelowMinimum_IsValueOutOfRange()
+    {
+        var result = Sut().Validate(
+            [Row(1, "2026-03-15T10:00:00Z", "site-1", "-1")], BuildMapping(minPower: 0, maxPower: 100));
+
+        AssertSingleRejection(result, ReasonCodes.ValueOutOfRange, "pwr_kw", 0);
+        result.Rejected[0].Why.Rule.Should().Be("NumericRange");
+    }
+
+    [Fact]
+    public void Validate_AboveMaximum_IsValueOutOfRange()
+    {
+        var result = Sut().Validate(
+            [Row(1, "2026-03-15T10:00:00Z", "site-1", "100.1")], BuildMapping(minPower: 0, maxPower: 100));
+
+        AssertSingleRejection(result, ReasonCodes.ValueOutOfRange, "pwr_kw", 0);
     }
 
     [Fact]
     public void Validate_ValueAtBoundary_IsAccepted()
     {
-        var records = new List<RawRecord>
+        var records = new[]
         {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "0.0"
-            }),
-            new(2, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:01:00Z",
-                ["sid"] = "site-2",
-                ["pwr_kw"] = "1000.0"
-            })
+            Row(1, "2026-03-15T10:00:00Z", "site-1", "0"),
+            Row(2, "2026-03-15T10:01:00Z", "site-1", "100"),
         };
 
-        var result = _sut.Validate(records, BuildMapping(minPower: 0m, maxPower: 1000m));
+        var result = Sut().Validate(records, BuildMapping(minPower: 0, maxPower: 100));
 
-        result.IsSuccess.Should().BeTrue();
+        result.Accepted.Should().HaveCount(2);
+        result.Rejected.Should().BeEmpty();
     }
 
     [Fact]
-    public void Validate_NoBoundariesDefined_AcceptsAnyValidNumber()
+    public void Validate_MissingRequiredField_IsMissingRequiredField()
     {
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "-99999.9"
-            })
-        };
+        var result = Sut().Validate([Row(1, "2026-03-15T10:00:00Z", "", "5")], BuildMapping());
 
-        var result = _sut.Validate(records, BuildMapping());
-
-        result.IsSuccess.Should().BeTrue();
+        AssertSingleRejection(result, ReasonCodes.MissingRequiredField, "sid", 0);
+        result.Rejected[0].Why.Rule.Should().Be("RequiredField");
     }
 
     [Fact]
-    public void Validate_InvalidTimestampString_ReturnsFailureWithNumericParseRule()
+    public void Validate_BlankTimestampNotListedAsRequired_IsStillMissingRequiredField()
     {
-        // FR-009: non-parseable timestamp string → ValidationFailure Rule = "NumericParse"
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "not-a-datetime",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "10.5"
-            })
-        };
-
-        var result = _sut.Validate(records, BuildMapping());
-
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().ContainSingle(f =>
-            f.Rule == "NumericParse" && f.FieldName == "ts" && f.RowIndex == 1);
-    }
-
-    [Fact]
-    public void Validate_ValidIsoTimestamp_PassesTimestampValidation()
-    {
-        // FR-009: valid ISO 8601 datetime should not produce failures
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "10.5"
-            })
-        };
-
-        var result = _sut.Validate(records, BuildMapping());
-
-        result.IsSuccess.Should().BeTrue();
-        result.Failures.Should().BeEmpty();
-    }
-
-    [Fact]
-    public void Validate_MissingExpectedColumn_ReturnsFailureWithUnknownSchemaRule()
-    {
-        // Records with headers that don't include a column the mapping expects
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1"
-                // pwr_kw missing entirely
-            })
-        };
-
-        var result = _sut.Validate(records, BuildMapping());
-
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().ContainSingle(f =>
-            f.Rule == "UnknownSchema" && f.FieldName == "pwr_kw");
-    }
-
-    [Fact]
-    public void Validate_PassThroughMode_SkipsColumnMappingHeaderCheck()
-    {
-        // Records missing the mapped column 'pwr_kw' — strict mode would fail, pass-through should succeed
         var mapping = BuildMapping();
-        mapping.PassThroughUnmapped = true;
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"]  = "2026-03-15T10:00:00Z",
-                ["sid"] = "site-1",
-                ["dc_current_string_01"] = "3.7"   // unmapped vendor column
-            })
-        };
+        mapping.RequiredFields = ["sid"];
 
-        var result = _sut.Validate(records, mapping);
+        var result = Sut().Validate([Row(1, " ", "site-1", "5")], mapping);
 
-        result.IsSuccess.Should().BeTrue();
+        AssertSingleRejection(result, ReasonCodes.MissingRequiredField, "ts", 0);
     }
 
     [Fact]
-    public void Validate_PassThroughMode_StillEnforcesRequiredFields()
+    public void Validate_BadTimestamp_IsTimestampUnparseable()
+    {
+        var result = Sut().Validate([Row(1, "not-a-date", "site-1", "5")], BuildMapping());
+
+        AssertSingleRejection(result, ReasonCodes.TimestampUnparseable, "ts", 0);
+    }
+
+    [Fact]
+    public void Validate_TimestampAtProcessingTime_IsAcceptedAtZeroTolerance()
+    {
+        var result = Sut(0).Validate([Row(1, Now.ToString("O"), "site-1", "5")], BuildMapping());
+
+        result.Accepted.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Validate_TimestampOneSecondAfterProcessingTime_IsOutOfRangeAtZeroTolerance()
+    {
+        var result = Sut(0).Validate([Row(1, Now.AddSeconds(1).ToString("O"), "site-1", "5")], BuildMapping());
+
+        AssertSingleRejection(result, ReasonCodes.TimestampOutOfRange, "ts", 0);
+    }
+
+    [Fact]
+    public void Validate_PositiveTolerance_AcceptsUpToTheBoundaryAndRejectsBeyond()
+    {
+        var records = new[]
+        {
+            Row(1, Now.AddMinutes(5).ToString("O"), "site-1", "1"),
+            Row(2, Now.AddMinutes(5).AddSeconds(1).ToString("O"), "site-1", "2"),
+        };
+
+        var result = Sut(5).Validate(records, BuildMapping());
+
+        result.Accepted.Select(r => r.RowIndex).Should().Equal(1);
+        result.Rejected.Should().ContainSingle().Which.Why.ReasonCode.Should().Be(ReasonCodes.TimestampOutOfRange);
+    }
+
+    [Fact]
+    public void Validate_TimestampBeforeEarliest_IsOutOfRange_AndEarliestItselfIsAccepted()
+    {
+        var earliest = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var records = new[]
+        {
+            Row(1, "2019-12-31T23:59:59Z", "site-1", "1"),
+            Row(2, "2020-01-01T00:00:00Z", "site-1", "2"),
+        };
+
+        var result = Sut().Validate(records, BuildMapping(earliest: earliest));
+
+        result.Accepted.Select(r => r.RowIndex).Should().Equal(2);
+        result.Rejected.Should().ContainSingle().Which.Why.ReasonCode.Should().Be(ReasonCodes.TimestampOutOfRange);
+    }
+
+    [Fact]
+    public void Validate_NoEarliestMapped_AcceptsOldTimestamps()
+    {
+        var result = Sut().Validate([Row(1, "1970-01-01T00:00:00Z", "site-1", "1")], BuildMapping());
+
+        result.Accepted.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Validate_MappedColumnAbsentFromHeader_IsFileLevelSchemaValidationFailed()
+    {
+        var records = new[]
+        {
+            new RawRecord(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ts"] = "2026-03-15T10:00:00Z",
+                ["sid"] = "site-1",
+            }),
+        };
+
+        var result = Sut().Validate(records, BuildMapping());
+
+        result.FileRejection.Should().NotBeNull();
+        result.FileRejection!.ReasonCode.Should().Be(ReasonCodes.SchemaValidationFailed);
+        result.FileRejection.Detail.Should().Contain("pwr_kw");
+        result.Accepted.Should().BeEmpty();
+        result.Rejected.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Validate_PassThroughMode_SkipsHeaderCheck_AndStillEnforcesRequiredFields()
     {
         var mapping = BuildMapping();
         mapping.PassThroughUnmapped = true;
-        var records = new List<RawRecord>
+        var records = new[]
         {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            new RawRecord(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
-                ["ts"]  = "",               // required field empty
-                ["sid"] = "site-1",
-                ["dc_current_string_01"] = "3.7"
-            })
-        };
-
-        var result = _sut.Validate(records, mapping);
-
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().ContainSingle(f => f.Rule == "RequiredField" && f.FieldName == "ts");
-    }
-
-    [Fact]
-    public void Validate_MultipleRowsWithMixedErrors_ReportsAllFailures()
-    {
-        var records = new List<RawRecord>
-        {
-            new(1, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["ts"] = "",           // missing required
-                ["sid"] = "site-1",
-                ["pwr_kw"] = "100.0"
+                ["ts"] = "2026-03-15T10:00:00Z",
+                ["sid"] = "",
+                ["other"] = "x",
             }),
-            new(2, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            new RawRecord(2, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["ts"] = "2026-03-15T10:01:00Z",
-                ["sid"] = "site-2",
-                ["pwr_kw"] = "bad-value"   // invalid numeric
-            })
+                ["sid"] = "site-1",
+                ["other"] = "x",
+            }),
         };
 
-        var result = _sut.Validate(records, BuildMapping());
+        var result = Sut().Validate(records, mapping);
 
-        result.IsSuccess.Should().BeFalse();
-        result.Failures.Should().HaveCount(2);
-        result.Failures.Should().Contain(f => f.Rule == "RequiredField" && f.RowIndex == 1);
-        result.Failures.Should().Contain(f => f.Rule == "NumericParse" && f.RowIndex == 2);
+        result.FileRejection.Should().BeNull();
+        result.Accepted.Select(r => r.RowIndex).Should().Equal(2);
+        result.Rejected.Should().ContainSingle().Which.Why.ReasonCode.Should().Be(ReasonCodes.MissingRequiredField);
     }
 }

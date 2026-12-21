@@ -39,6 +39,21 @@ public sealed record QuarantineRequest(
     ReadOnlyMemory<byte> Data = default);
 
 /// <summary>
+/// The rejected rows of one source version, from which <see cref="IQuarantineWriter.PrepareRows"/> builds
+/// <c>rows.csv</c> and a row-scope <c>reason.json</c>. At least one row is required.
+/// </summary>
+public sealed record RowQuarantineRequest(
+    SourceIdentity Source,
+    int Version,
+    string SourceUri,
+    IReadOnlyList<RejectedRow> Rejected,
+    Guid CorrelationId,
+    string Traceparent,
+    DateTimeOffset QuarantinedAt,
+    string? SchemaVersion = null,
+    string? MappingVersion = null);
+
+/// <summary>
 /// A <c>reason.json</c> already validated against <c>quarantine-record.v1</c>. Only
 /// <see cref="IQuarantineWriter.Prepare"/> creates one, so <see cref="IQuarantineWriter.WriteAsync"/>
 /// can never write an unvalidated record.
@@ -74,6 +89,18 @@ public interface IQuarantineWriter
     /// </summary>
     /// <exception cref="Domain.Exceptions.QuarantineRecordInvalidException">The record fails the contract (never retried).</exception>
     PreparedQuarantine Prepare(QuarantineRequest request);
+
+    /// <summary>
+    /// Row scope: builds <c>rows.csv</c> (the rejected rows verbatim plus <c>_row_index</c> and
+    /// <c>_reason_code</c>) and the validated row-scope <c>reason.json</c>, whose code is the one code
+    /// every rejected row shares, else <c>SCHEMA_VALIDATION_FAILED</c>. Touches no blob.
+    /// </summary>
+    /// <exception cref="Domain.Exceptions.QuarantineRecordInvalidException">The record fails the contract (never retried).</exception>
+    PreparedQuarantine PrepareRows(RowQuarantineRequest request);
+
+    /// <summary>Writes a record from <see cref="PrepareRows"/> (<c>reason.json</c> and <c>rows.csv</c>).</summary>
+    /// <exception cref="ArgumentException">The record is not row scope.</exception>
+    Task<QuarantineWriteResult> WriteRowsAsync(PreparedQuarantine prepared, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Replaces this source version's prefix <c>{dataset_id}/{source_object_id}/v{version}/</c> with
