@@ -182,7 +182,7 @@ public sealed class QuarantineWriterTests
     {
         using var listener = new System.Diagnostics.ActivityListener
         {
-            ShouldListenTo = s => s.Name == DatasetProcessingFunction.Domain.Telemetry.DatasetActivitySource.Source.Name,
+            ShouldListenTo = s => s.Name == TestActivitySourceNames.Processing,
             Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
                 System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
         };

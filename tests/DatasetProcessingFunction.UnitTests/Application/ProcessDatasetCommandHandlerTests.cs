@@ -157,7 +157,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         var started = new List<Activity>();
         using var listener = new ActivityListener
         {
-            ShouldListenTo = s => s.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = s => s.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStarted = started.Add,
         };
@@ -186,7 +186,7 @@ public sealed class ProcessDatasetCommandHandlerTests
     {
         using var listener = new ActivityListener
         {
-            ShouldListenTo = s => s.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = s => s.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
         };
         ActivitySource.AddActivityListener(listener);
@@ -280,7 +280,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         var recordedSpans = new List<string>();
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = source => source.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStarted = a => recordedSpans.Add(a.OperationName)
         };
@@ -312,7 +312,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         Activity? rootSpan = null;
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = source => source.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = a => { if (a.OperationName == "dataset.process") rootSpan = a; }
         };
@@ -373,7 +373,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         Activity? rootSpan = null;
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = source => source.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = a => { if (a.OperationName == "dataset.process") rootSpan = a; }
         };
