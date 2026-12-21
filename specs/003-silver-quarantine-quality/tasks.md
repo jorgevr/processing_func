@@ -162,17 +162,17 @@ description: "Task list for spec 003: silver by data date, quarantine, idempoten
 
 ### Tests first
 
-- [ ] T047 [P] [US5] Tests for a `TraceContext` helper: application property wins over the envelope; envelope is the fallback; invalid or all-zero values are rejected; the current-activity `traceparent` is formatted `00-{trace}-{span}-{flags}`, in `UT/Application/TraceContextTests.cs` [R3.8]
-- [ ] T048 [P] [US5] Handler test: `dataset.process` `TraceId` equals the inbound `traceparent` trace-id, in `UT/Application/ProcessDatasetCommandHandlerTests.cs` [R3.8]
-- [ ] T049 [P] [US5] Log scrape test: every log line from `ProcessDatasetFunction` and the handler for one message carries that message's `correlation_id` (not a per-call generated id), in `IT/Functions/CorrelationLoggingTests.cs` [R3.8]
-- [ ] T050 [P] [US5] Quarantine record test: `traceparent` in `reason.json` belongs to the same trace as the processing span, in `UT/Infrastructure/QuarantineWriterTests.cs` [R3.8, R3.2]
+- [x] T047 [P] [US5] Tests for a `TraceContext` helper: application property wins over the envelope; envelope is the fallback; invalid or all-zero values are rejected; the current-activity `traceparent` is formatted `00-{trace}-{span}-{flags}`, in `UT/Application/TraceContextTests.cs` [R3.8]
+- [x] T048 [P] [US5] Handler test: `dataset.process` `TraceId` equals the inbound `traceparent` trace-id, in `UT/Application/ProcessDatasetCommandHandlerTests.cs` [R3.8]
+- [x] T049 [P] [US5] Log scrape test: every log line from `ProcessDatasetFunction` and the handler for one message carries that message's `correlation_id` (not a per-call generated id), in `IT/Functions/CorrelationLoggingTests.cs` [R3.8]
+- [x] T050 [P] [US5] Quarantine record test: `traceparent` in `reason.json` belongs to the same trace as the processing span, in `UT/Infrastructure/QuarantineWriterTests.cs` [R3.8, R3.2]
 
 ### Implementation
 
-- [ ] T051 [US5] Add `App/Tracing/TraceContext.cs` (parse with `ActivityContext.TryParse`, format current activity, fallback to inbound) [R3.8]
-- [ ] T052 [US5] In `Fn/Functions/ProcessDatasetFunction.cs` read `traceparent` from `message.ApplicationProperties` first, then the envelope; open a logging scope with `CorrelationId`, `EventId`, `MessageId` as soon as the envelope validates; pass `TraceParent` in the command [R3.8]
-- [ ] T053 [US5] Start `dataset.process` with the parsed parent context (`ActivityKind.Consumer`) in `App/Commands/ProcessDatasetCommandHandler.cs`; use `TraceContext` for quarantine records [R3.8]
-- [ ] T054 [US5] Verify and, if absent, add `builder.Logging.AddOpenTelemetry(o => o.IncludeScopes = true)` in `Fn/Program.cs`; extend T049 to prove scopes survive the configured pipeline, not only an in-memory logger (research finding A6) [R3.8]
+- [x] T051 [US5] Add `App/Tracing/TraceContext.cs` (parse with `ActivityContext.TryParse`, format current activity, fallback to inbound) [R3.8]
+- [x] T052 [US5] In `Fn/Functions/ProcessDatasetFunction.cs` read `traceparent` from `message.ApplicationProperties` first, then the envelope; open a logging scope with `CorrelationId`, `EventId`, `MessageId` as soon as the envelope validates; pass `TraceParent` in the command [R3.8]
+- [x] T053 [US5] Start `dataset.process` with the parsed parent context (`ActivityKind.Consumer`) in `App/Commands/ProcessDatasetCommandHandler.cs`; use `TraceContext` for quarantine records [R3.8]
+- [x] T054 [US5] Verify and, if absent, add `builder.Logging.AddOpenTelemetry(o => o.IncludeScopes = true)` in `Fn/Program.cs`; extend T049 to prove scopes survive the configured pipeline, not only an in-memory logger (research finding A6) [R3.8]
 
 **Checkpoint**: trace-id equality and correlation-in-logs pass; outbound `correlation_id` assertion joins in T065.
 

@@ -176,6 +176,33 @@ public sealed class QuarantineWriterTests
         store.IsEmpty.Should().BeTrue();
     }
 
+    // T050 (R3.8, R3.2): a record built inside the processing span carries that span's trace.
+    [Fact]
+    public async Task ReasonJson_Traceparent_BelongsToTheProcessingTrace()
+    {
+        using var listener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = s => s.Name == DatasetProcessingFunction.Domain.Telemetry.DatasetActivitySource.Source.Name,
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        DatasetProcessingFunction.Application.Tracing.TraceContext.TryParse(Traceparent, out var parent).Should().BeTrue();
+
+        var (writer, store, _) = NewWriter();
+        var src = Source();
+        using var span = DatasetProcessingFunction.Domain.Telemetry.DatasetActivitySource.Source.StartActivity(
+            "dataset.process", System.Diagnostics.ActivityKind.Consumer, parent)!;
+
+        await writer.WriteAsync(writer.Prepare(FileRequest(
+            src, traceparent: DatasetProcessingFunction.Application.Tracing.TraceContext.FormatCurrent(Traceparent))));
+
+        using var doc = JsonDocument.Parse(store.GetText(Prefix(src, 1) + "reason.json")!);
+        var recorded = doc.RootElement.GetProperty("traceparent").GetString()!;
+        recorded.Split('-')[1].Should().Be(span.TraceId.ToHexString()).And.Be("0af7651916cd43dd8448eb211c80319c");
+        recorded.Split('-')[2].Should().Be(span.SpanId.ToHexString());
+    }
+
     [Theory]
     [InlineData("00-00000000000000000000000000000000-b7ad6b7169203331-01")]
     [InlineData("not-a-traceparent")]

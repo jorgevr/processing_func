@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Azure.Messaging.ServiceBus;
 using DatasetProcessingFunction.Application.Commands;
 using DatasetProcessingFunction.Application.Interfaces;
+using TraceContext = DatasetProcessingFunction.Application.Tracing.TraceContext;
 using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.Services;
 using DatasetProcessingFunction.Infrastructure.Messaging;
@@ -125,12 +126,22 @@ public sealed class ProcessDatasetFunction
 
         // FR-003: CorrelationId is optional — generate Guid fallback if absent
         var correlationId = evt.CorrelationId;
-        if (string.IsNullOrWhiteSpace(correlationId))
-        {
+        var correlationGenerated = string.IsNullOrWhiteSpace(correlationId);
+        if (correlationGenerated)
             correlationId = Guid.NewGuid().ToString();
+
+        // R3.8: from here on every line for this message carries its correlation id (the handler opens its own
+        // scope with the same value). Lines logged before validation carry only the MessageId (research D11).
+        using var logScope = _logger.BeginScope(new Dictionary<string, object>
+        {
+            ["CorrelationId"] = correlationId!,
+            ["EventId"] = evt.Id,
+            ["MessageId"] = message.MessageId,
+        });
+
+        if (correlationGenerated)
             _logger.LogWarning(
                 "CorrelationId absent from event; generated fallback {CorrelationId}", correlationId);
-        }
 
         var datasetId = $"{evt.Data.SiteId}_{evt.Data.Category}";
 
@@ -148,14 +159,18 @@ public sealed class ProcessDatasetFunction
             return;
         }
 
+        // R3.8: the broker application property wins; the envelope is the fallback.
+        message.ApplicationProperties.TryGetValue("traceparent", out var propertyTraceParent);
+        var traceParent = TraceContext.Select(propertyTraceParent as string, evt.TraceParent) ?? evt.TraceParent;
+
         var command = new ProcessDatasetCommand(
             datasetId,
             storagePath,
             evt.SourceVendor,
             evt.SchemaVersion,
-            correlationId,
+            correlationId!,
             evt.Id,
-            evt.TraceParent,
+            traceParent,
             evt.IngestionTimestamp,
             evt.MappingVersion,
             evt.Data.SourceUrl,
