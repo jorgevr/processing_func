@@ -23,11 +23,33 @@ public sealed class ProcessDatasetCommandHandlerTests
     private readonly Mock<ISchemaRegistry> _registryMock = new();
     private readonly Mock<IMediator> _mediatorMock = new();
     private readonly Mock<IProcessingMetricsEmitter> _metricsEmitterMock = new();
+    private readonly Mock<IQualityRecordWriter> _qualityMock = new();
+    private readonly List<QualityAssessment> _assessments = [];
+    private readonly List<string> _order = [];
+    private static readonly Uri QualityUri = new("https://store.blob.core.windows.net/silver/_quality/9068_ac_power/abc/v1.json");
+
+    public ProcessDatasetCommandHandlerTests()
+    {
+        _qualityMock.Setup(q => q.Prepare(It.IsAny<QualityAssessment>()))
+            .Returns((QualityAssessment a) =>
+            {
+                _assessments.Add(a);
+                _order.Add("quality.prepare");
+                return new PreparedQualityRecord(a.Source, a.Version, "{}", QualityUri);
+            });
+        _qualityMock.Setup(q => q.WriteAsync(It.IsAny<PreparedQualityRecord>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                _order.Add("quality.write");
+                return Task.FromResult(QualityUri);
+            });
+    }
 
     private ProcessDatasetCommandHandler BuildHandler(DataQualityValidator? validator = null) =>
         new(_readerMock.Object, _writerMock.Object, _quarantineMock.Object, _registryMock.Object,
             _mediatorMock.Object, new CsvParserService(), new SchemaTransformer(),
             validator ?? new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
+            _qualityMock.Object, new QualityAssessor(),
             NullLogger<ProcessDatasetCommandHandler>.Instance);
 
     private static ProcessDatasetCommand BuildCommand() => TestCommands.Create(
@@ -114,7 +136,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
-        result.Should().Be(new ProcessDatasetResult.QuarantinedFile(expectedCode));
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile(expectedCode, QualityUri));
         captured.Should().ContainSingle();
         var request = captured[0];
         request.Scope.Should().Be(QuarantineScope.File);
@@ -135,7 +157,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         var started = new List<Activity>();
         using var listener = new ActivityListener
         {
-            ShouldListenTo = s => s.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = s => s.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStarted = started.Add,
         };
@@ -164,7 +186,7 @@ public sealed class ProcessDatasetCommandHandlerTests
     {
         using var listener = new ActivityListener
         {
-            ShouldListenTo = s => s.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = s => s.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
         };
         ActivitySource.AddActivityListener(listener);
@@ -258,7 +280,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         var recordedSpans = new List<string>();
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = source => source.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStarted = a => recordedSpans.Add(a.OperationName)
         };
@@ -290,7 +312,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         Activity? rootSpan = null;
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = source => source.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = a => { if (a.OperationName == "dataset.process") rootSpan = a; }
         };
@@ -351,7 +373,7 @@ public sealed class ProcessDatasetCommandHandlerTests
         Activity? rootSpan = null;
         using var listener = new ActivityListener
         {
-            ShouldListenTo = source => source.Name == DatasetActivitySource.Source.Name,
+            ShouldListenTo = source => source.Name == TestActivitySourceNames.Processing,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = a => { if (a.OperationName == "dataset.process") rootSpan = a; }
         };
@@ -578,9 +600,180 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
-        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("SCHEMA_VALIDATION_FAILED"));
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("SCHEMA_VALIDATION_FAILED", QualityUri));
         captured.Should().ContainSingle().Which.Scope.Should().Be(QuarantineScope.File);
         captured[0].Data.ToArray().Should().Equal(bytes);
         _writerMock.VerifyNoOtherCalls();
+    }
+    // ---- US8 (T058, T062): quality record ----
+
+    private void SetupSilverAndQuarantine()
+    {
+        _writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(),
+                It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                _order.Add("silver.write");
+                return Task.FromResult(new SilverWriteResult(new Uri("https://store.blob.core.windows.net/silver/9068_ac_power/"), [], 0));
+            });
+        _quarantineMock.Setup(q => q.PrepareRows(It.IsAny<RowQuarantineRequest>()))
+            .Returns((RowQuarantineRequest r) =>
+            {
+                _order.Add("quarantine.prepare");
+                return new PreparedQuarantine(r.Source, r.Version, QuarantineScope.Row, "{}", default);
+            });
+        _quarantineMock.Setup(q => q.Prepare(It.IsAny<QuarantineRequest>()))
+            .Returns((QuarantineRequest r) =>
+            {
+                _order.Add("quarantine.prepare");
+                return new PreparedQuarantine(r.Source, r.Version, r.Scope, "{}", r.Data);
+            });
+        _quarantineMock.Setup(q => q.WriteRowsAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                _order.Add("quarantine.write");
+                return Task.FromResult(new QuarantineWriteResult(new Uri("https://store.blob.core.windows.net/quarantine/x/reason.json")));
+            });
+        _quarantineMock.Setup(q => q.WriteAsync(It.IsAny<PreparedQuarantine>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                _order.Add("quarantine.write");
+                return Task.FromResult(new QuarantineWriteResult(new Uri("https://store.blob.core.windows.net/quarantine/x/reason.json")));
+            });
+    }
+
+    private void SetupSource(string csv, VendorSchemaMapping? mapping = null)
+    {
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(mapping ?? BuildMapping());
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes(csv)));
+    }
+
+    // T058 (R3.9 / brief FR-12): deterministic, no AI/ML dependency, declared frequency flows end to end.
+    [Fact]
+    public async Task Handle_ProducesQualityWithoutAnyNetworkOrMlDependency_AndDeclaredFrequencyFlowsThrough()
+    {
+        SetupSilverAndQuarantine();
+        var mapping = BuildMapping();
+        mapping.ExpectedFrequencyMinutes = 15;
+        SetupSource(
+            "ts,sid,pwr_kw\n2026-03-15T10:00:00Z,s,1\n2026-03-15T10:05:00Z,s,1\n2026-03-15T10:10:00Z,s,1\n2026-03-15T10:15:00Z,s,1\n",
+            mapping);
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        var published = result.Should().BeOfType<ProcessDatasetResult.Published>().Subject;
+        published.QualityUri.Should().Be(QualityUri);
+        var series = _assessments.Should().ContainSingle().Which.Series.Should().ContainSingle().Which;
+        series.FrequencySource.Should().Be(FrequencySource.Declared);
+        series.ExpectedFrequencyMinutes.Should().Be(15);
+        series.InferredFrequencyMinutes.Should().Be(5);
+        series.FrequencyMismatch.Should().BeTrue();
+
+        // No HTTP client, no AI/ML package anywhere in the handler's reach.
+        typeof(ProcessDatasetCommandHandler).GetConstructors().Single().GetParameters()
+            .Select(p => p.ParameterType.FullName)
+            .Should().NotContain(n => n!.Contains("HttpClient") || n.Contains("IHttpClientFactory"));
+        foreach (var assembly in new[] { typeof(ProcessDatasetCommandHandler).Assembly, typeof(QualityAssessor).Assembly })
+        {
+            assembly.GetReferencedAssemblies().Select(a => a.Name!)
+                .Should().NotContain(n => n.StartsWith("Microsoft.ML", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("OpenAI", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("Azure.AI", StringComparison.OrdinalIgnoreCase)
+                    || n.StartsWith("Anthropic", StringComparison.OrdinalIgnoreCase)
+                    || n.Contains("System.Net.Http", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    // T062: assessed and validated in Prepare, before the first write; written after silver and quarantine.
+    [Fact]
+    public async Task Handle_PreparesQualityBeforeTheFirstWrite_AndWritesItAfterSilverAndQuarantine()
+    {
+        SetupSilverAndQuarantine();
+        SetupSource("ts,sid,pwr_kw\n2026-03-15T10:00:00Z,s,1\n2026-03-15T10:05:00Z,s,notanumber\n");
+
+        await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        _order.Should().Equal("quarantine.prepare", "quality.prepare", "silver.write", "quarantine.write", "quality.write");
+    }
+
+    [Fact]
+    public async Task Handle_InvalidQualityRecord_ThrowsBeforeAnyWrite()
+    {
+        SetupSilverAndQuarantine();
+        _qualityMock.Setup(q => q.Prepare(It.IsAny<QualityAssessment>()))
+            .Throws(new QualityRecordInvalidException(["series[0]/mapping_version: bad"]));
+        SetupSource("ts,sid,pwr_kw\n2026-03-15T10:00:00Z,s,1\n2026-03-15T10:05:00Z,s,notanumber\n");
+
+        var act = () => BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        (await act.Should().ThrowAsync<QualityRecordInvalidException>()).Which.Reason.Should().Be("QualityRecordInvalid");
+        _order.Should().NotContain(["silver.write", "quarantine.write", "quality.write"]);
+        _writerMock.VerifyNoOtherCalls();
+        _qualityMock.Verify(q => q.WriteAsync(It.IsAny<PreparedQualityRecord>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Handle_FileLevelQuarantine_StillWritesTheQualityRecord_AfterTheQuarantine()
+    {
+        SetupSilverAndQuarantine();
+        SetupSource("ts,sid,pwr_kw\n");
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("EMPTY_DATASET", QualityUri));
+        _order.Should().Equal("quarantine.prepare", "quality.prepare", "quarantine.write", "quality.write");
+        var a = _assessments.Should().ContainSingle().Which;
+        a.Outcome.Should().Be(QualityOutcome.QuarantinedFile);
+        a.FileReasonCode.Should().Be("EMPTY_DATASET");
+        a.Counts.Silver.Should().Be(0);
+        a.Series.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Handle_FileLevelQuarantine_InvalidQualityRecord_WritesNothing()
+    {
+        SetupSilverAndQuarantine();
+        _qualityMock.Setup(q => q.Prepare(It.IsAny<QualityAssessment>()))
+            .Throws(new QualityRecordInvalidException(["x"]));
+        SetupSource("ts,sid,pwr_kw\n");
+
+        var act = () => BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<QualityRecordInvalidException>();
+        _order.Should().NotContain("quarantine.write");
+    }
+
+    [Fact]
+    public async Task Handle_MissingMappedColumn_FileRejection_RecordsKnownRowCount()
+    {
+        SetupSilverAndQuarantine();
+        SetupSource("ts,sid\n2026-03-15T10:00:00Z,s\n2026-03-15T10:05:00Z,s\n");
+
+        var result = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        result.Should().Be(new ProcessDatasetResult.QuarantinedFile("SCHEMA_VALIDATION_FAILED", QualityUri));
+        _assessments.Single().Counts.Should().Be(new QualityCounts(2, 0, 2, 0));
+    }
+
+    // T091 / T092: blank cells of accepted rows only, per column.
+    [Fact]
+    public async Task Handle_BlankCellCounts_CoverAcceptedRowsOnly()
+    {
+        SetupSilverAndQuarantine();
+        SetupSource(
+            "ts,sid,pwr_kw\n" +
+            "2026-03-15T10:00:00Z,s,\n" +          // accepted, blank power
+            "2026-03-15T10:05:00Z,s,2\n" +
+            "2026-03-15T10:10:00Z,s,\n" +          // accepted, blank power
+            "not-a-time,s,\n");                    // quarantined: its blank must not count
+
+        await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+
+        var a = _assessments.Should().ContainSingle().Which;
+        a.Counts.Should().Be(new QualityCounts(4, 3, 1, 0));
+        a.Series.Single(s => s.Name == "power_w").BlankCellsAsNull.Should().Be(2);
     }
 }

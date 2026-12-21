@@ -60,7 +60,39 @@ public sealed class SchemaTransformer
         return result;
     }
 
-    private static bool IsNumeric(string dataType) =>
+    /// <summary>
+    /// Blank numeric cells of the <paramref name="accepted"/> rows by canonical field: the cells
+    /// <see cref="Transform"/> writes as null (R3.4, research D7). Every mapped numeric column present in
+    /// the file is listed, with 0 when it has no blanks; a column absent from the file has no cells to count.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> CountBlankCells(
+        IReadOnlyList<RawRecord> accepted, VendorSchemaMapping mapping)
+    {
+        ArgumentNullException.ThrowIfNull(accepted);
+        ArgumentNullException.ThrowIfNull(mapping);
+
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in mapping.ColumnMappings.Where(c => IsNumeric(c.DataType)))
+        {
+            var present = false;
+            var blanks = 0;
+            foreach (var record in accepted)
+            {
+                if (!record.Fields.TryGetValue(column.VendorColumn, out var raw))
+                    continue;
+                present = true;
+                if (string.IsNullOrWhiteSpace(raw))
+                    blanks++;
+            }
+
+            if (present)
+                counts[column.CanonicalField] = blanks;
+        }
+
+        return counts;
+    }
+
+    internal static bool IsNumeric(string dataType) =>
         dataType.ToLowerInvariant() is "decimal" or "double" or "float" or "int" or "integer" or "long";
 
     private static object ConvertField(string rawValue, string dataType, string? unitConversion)

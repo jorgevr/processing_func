@@ -16,6 +16,10 @@ public sealed class VendorSchemaMapping
     // Optional lower bound for the mapped timestamp: an earlier value is TIMESTAMP_OUT_OF_RANGE
     // (spec 003 research D7). Absent (null) in PVDAQ-v1.json.
     public DateTimeOffset? EarliestTimestamp { get; set; }
+
+    // Optional declared sampling frequency, any positive whole number of minutes (spec 003 research
+    // D10, brief FR-11a). When set it wins over the inferred one in the quality record. Absent in PVDAQ-v1.json.
+    public int? ExpectedFrequencyMinutes { get; set; }
 }
 
 public sealed record ColumnMapping(
