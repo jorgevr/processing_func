@@ -134,7 +134,7 @@ public sealed class CorrelationLoggingTests
         var handler = new ProcessDatasetCommandHandler(
             reader.Object, silver.Object, quarantine.Object, registry.Object, new CapturingValidatedPublisher(),
             new CsvParserService(), new SchemaTransformer(), new DataQualityValidator(), new RecordEnricher(),
-            metrics.Object, TestQuality.Writer(), new QualityAssessor(), loggers.CreateLogger<ProcessDatasetCommandHandler>());
+            metrics.Object, TestQuality.Writer(), new QualityAssessor(), new InMemoryProcessingStateStore(), loggers.CreateLogger<ProcessDatasetCommandHandler>());
 
         var mediator = new Mock<IMediator>();
         mediator.Setup(m => m.Send(It.IsAny<ProcessDatasetCommand>(), It.IsAny<CancellationToken>()))

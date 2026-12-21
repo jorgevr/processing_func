@@ -7,6 +7,7 @@ using DatasetProcessingFunction.Domain.Models;
 using DatasetProcessingFunction.Domain.Services;
 using DatasetProcessingFunction.Domain.Telemetry;
 using DatasetProcessingFunction.Domain.ValueObjects;
+using DatasetProcessingFunction.Infrastructure.Storage;
 using DatasetProcessingFunction.UnitTests.Fakes;
 using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,6 +28,8 @@ public sealed class ProcessDatasetCommandHandlerTests
     private readonly Mock<IQualityRecordWriter> _qualityMock = new();
     private readonly List<QualityAssessment> _assessments = [];
     private readonly List<string> _order = [];
+    private readonly StateBlobFake _stateBlobs = new();
+    private readonly MutableTimeProvider _clock = new(new DateTimeOffset(2026, 3, 15, 10, 0, 0, TimeSpan.Zero));
     private static readonly Uri QualityUri = new("https://store.blob.core.windows.net/silver/_quality/9068_ac_power/abc/v1.json");
 
     public ProcessDatasetCommandHandlerTests()
@@ -65,7 +68,9 @@ public sealed class ProcessDatasetCommandHandlerTests
             _publisherMock.Object, new CsvParserService(), new SchemaTransformer(),
             validator ?? new DataQualityValidator(), new RecordEnricher(), _metricsEmitterMock.Object,
             _qualityMock.Object, new QualityAssessor(),
-            NullLogger<ProcessDatasetCommandHandler>.Instance);
+            new BlobProcessingStateStore(_stateBlobs.Service, StateBlobFake.ContainerName, TimeSpan.FromSeconds(300),
+                _clock, StateBlobFake.Pipelines(), NullLogger<BlobProcessingStateStore>.Instance),
+            NullLogger<ProcessDatasetCommandHandler>.Instance, _clock);
 
     private static ProcessDatasetCommand BuildCommand() => TestCommands.Create(
         "vendor-abc-20260315-001",
@@ -188,7 +193,7 @@ public sealed class ProcessDatasetCommandHandlerTests
 
         await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
 
-        var root = started.Single(a => a.OperationName == "dataset.process");
+        var root = started.Single(a => a.OperationName == "dataset.process" && a.TraceId.ToHexString() == "4bf92f3577b34da6a3ce929d0e0e4736");
         root.TraceId.ToHexString().Should().Be("4bf92f3577b34da6a3ce929d0e0e4736");
         root.ParentSpanId.ToHexString().Should().Be("00f067aa0ba902b7");
         root.Kind.Should().Be(ActivityKind.Consumer);
@@ -527,14 +532,18 @@ public sealed class ProcessDatasetCommandHandlerTests
                 new SilverWriteResult(new Uri($"https://x/silver/{s.DatasetId}/"), p.Select(x => x.Date).ToList(), p.Sum(x => x.Records.Count)));
 
         var first = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
-        var second = await BuildHandler().Handle(BuildCommand(), CancellationToken.None);
+        // A re-run of the same version with a new event and different content: it is reprocessed, and the
+        // writer is given the partitions the first run recorded (T076).
+        var second = await BuildHandler().Handle(
+            BuildCommand() with { EventId = NewEventId(), FileHash = "changed" }, CancellationToken.None);
 
         calls.Should().HaveCount(2);
+        calls[0].Previous.Should().BeEmpty();
+        calls[1].Previous.Should().Equal(new DateOnly(2026, 3, 15), new DateOnly(2026, 3, 16));
         foreach (var c in calls)
         {
             c.Parts.Select(p => p.Date).Should().Equal(new DateOnly(2026, 3, 15), new DateOnly(2026, 3, 16));
             c.Parts.Select(p => p.Records.Count).Should().Equal(1, 2);
-            c.Previous.Should().BeEmpty("previousPartitions stays empty until T076");
             c.Source.DatasetId.Should().Be("9068_ac_power");
             c.Source.SourceObjectId.Should().Be(new SourceIdentity(9068, "ac_power",
                 BuildCommand().SourceUrl, "").SourceObjectId);
@@ -892,5 +901,142 @@ public sealed class ProcessDatasetCommandHandlerTests
         var a = _assessments.Should().ContainSingle().Which;
         a.Counts.Should().Be(new QualityCounts(4, 3, 1, 0));
         a.Series.Single(s => s.Name == "power_w").BlankCellsAsNull.Should().Be(2);
+    }
+
+    // ---- T071 (R3.10): the transitions in data-model.md ----
+
+    private static ProcessDatasetCommand Delivery(string eventId, long version, string hash) =>
+        BuildCommand() with { EventId = eventId, Version = version, FileHash = hash };
+
+    private static string NewEventId() => Guid.NewGuid().ToString("D");
+
+    private int SilverWrites() => _order.Count(o => o == "silver.write");
+
+    [Fact]
+    public async Task Handle_SameEventIdAgain_WritesAndPublishesNothing_AndCompletes()
+    {
+        SetupHappyPath();
+        var command = Delivery(NewEventId(), 1, "aaa");
+        await BuildHandler().Handle(command, CancellationToken.None);
+        var writesAfterFirst = _stateBlobs.Writes;
+        _order.Clear();
+
+        var second = await BuildHandler().Handle(command, CancellationToken.None);
+
+        second.Should().Be(new ProcessDatasetResult.NoOp(NoOpCause.DuplicateEvent));
+        _order.Should().BeEmpty();
+        _published.Should().ContainSingle();
+        _stateBlobs.Writes.Should().Be(writesAfterFirst);
+        _readerMock.Verify(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Handle_NewEventId_WithTheHashOfTheLatestSuccessfulVersion_IsAnUnchangedNoOp_AndWritesItsMarker()
+    {
+        SetupHappyPath();
+        await BuildHandler().Handle(Delivery(NewEventId(), 1, "aaa"), CancellationToken.None);
+        _order.Clear();
+        var again = Delivery(NewEventId(), 2, "aaa");
+
+        var result = await BuildHandler().Handle(again, CancellationToken.None);
+
+        result.Should().Be(new ProcessDatasetResult.NoOp(NoOpCause.UnchangedContent));
+        _order.Should().BeEmpty();
+        _published.Should().ContainSingle();
+        (await new BlobProcessingStateStore(_stateBlobs.Service, StateBlobFake.ContainerName, TimeSpan.FromSeconds(300),
+            _clock, StateBlobFake.Pipelines(), NullLogger<BlobProcessingStateStore>.Instance)
+            .HasProcessedEventAsync(again.EventId)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Handle_HashEqualOnlyToAnOlderSupersededVersion_IsReprocessed()
+    {
+        SetupHappyPath();
+        await BuildHandler().Handle(Delivery(NewEventId(), 1, "aaa"), CancellationToken.None); // v1 = A
+        await BuildHandler().Handle(Delivery(NewEventId(), 2, "bbb"), CancellationToken.None); // v2 = B
+        _order.Clear();
+
+        var third = await BuildHandler().Handle(Delivery(NewEventId(), 3, "aaa"), CancellationToken.None); // v3 = A
+
+        third.Should().BeOfType<ProcessDatasetResult.Published>();
+        SilverWrites().Should().Be(1);
+        _published.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task Handle_LowerVersionThanTheLatest_IsASupersededNoOp()
+    {
+        SetupHappyPath();
+        await BuildHandler().Handle(Delivery(NewEventId(), 2, "bbb"), CancellationToken.None);
+        _order.Clear();
+        var late = Delivery(NewEventId(), 1, "aaa");
+
+        var result = await BuildHandler().Handle(late, CancellationToken.None);
+
+        result.Should().Be(new ProcessDatasetResult.NoOp(NoOpCause.SupersededVersion));
+        _order.Should().BeEmpty();
+        _published.Should().ContainSingle();
+        _stateBlobs.Store.Exists($"_state/events/{late.EventId}.json").Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Handle_HashEqualToAVersionThatNeverSucceeded_IsReprocessed()
+    {
+        SetupHappyPath();
+        await BuildHandler().Handle(Delivery(NewEventId(), 1, "aaa"), CancellationToken.None);
+        _writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new IOException("boom"));
+        var failing = async () => await BuildHandler().Handle(Delivery(NewEventId(), 2, "bbb"), CancellationToken.None);
+        await failing.Should().ThrowAsync<IOException>(); // v2 = B never succeeds, its claim is left behind
+        _clock.Advance(TimeSpan.FromMinutes(6)); // past the 300 s lease
+        SetupHappyPath();
+        _order.Clear();
+
+        var retry = await BuildHandler().Handle(Delivery(NewEventId(), 3, "bbb"), CancellationToken.None);
+
+        retry.Should().BeOfType<ProcessDatasetResult.Published>();
+        SilverWrites().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Handle_PassesThePreviousPartitionsOfTheSourceToTheSilverWriter()
+    {
+        SetupHappyPath();
+        var seen = new List<IReadOnlyList<DateOnly>>();
+        _writerMock.Setup(w => w.WriteAsync(
+                It.IsAny<SourceIdentity>(), It.IsAny<IReadOnlyList<DataDatePartition>>(), It.IsAny<IReadOnlyList<DateOnly>>(), It.IsAny<VendorSchemaMapping>(), It.IsAny<CancellationToken>()))
+            .Returns((SourceIdentity _, IReadOnlyList<DataDatePartition> parts, IReadOnlyList<DateOnly> previous, VendorSchemaMapping _, CancellationToken _) =>
+            {
+                seen.Add(previous);
+                return Task.FromResult(new SilverWriteResult(
+                    new Uri("https://store.blob.core.windows.net/silver/9068_ac_power/"), parts.Select(p => p.Date).ToList(), 1));
+            });
+
+        await BuildHandler().Handle(Delivery(NewEventId(), 1, "aaa"), CancellationToken.None);
+        await BuildHandler().Handle(Delivery(NewEventId(), 2, "bbb"), CancellationToken.None);
+
+        seen.Should().HaveCount(2);
+        seen[0].Should().BeEmpty();
+        seen[1].Should().Equal(new DateOnly(2026, 3, 15));
+    }
+
+    [Fact]
+    public async Task Handle_FileLevelQuarantine_IsClaimedAndRecordedAsSuccess_SoARedeliveryIsADuplicate()
+    {
+        var captured = new List<QuarantineRequest>();
+        SetupQuarantine(captured);
+        _registryMock.Setup(r => r.GetAsync("vendor-abc", "v2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BuildMapping());
+        _readerMock.Setup(r => r.ReadAsync(It.IsAny<Uri>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream(System.Text.Encoding.UTF8.GetBytes("ts,sid,pwr_kw\n")));
+        var command = Delivery(NewEventId(), 1, "aaa");
+
+        var first = await BuildHandler().Handle(command, CancellationToken.None);
+        var second = await BuildHandler().Handle(command, CancellationToken.None);
+
+        first.Should().BeOfType<ProcessDatasetResult.QuarantinedFile>();
+        second.Should().Be(new ProcessDatasetResult.NoOp(NoOpCause.DuplicateEvent));
+        captured.Should().ContainSingle();
     }
 }

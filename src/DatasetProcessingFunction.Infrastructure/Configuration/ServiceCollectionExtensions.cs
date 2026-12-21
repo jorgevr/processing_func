@@ -131,6 +131,20 @@ public static class ServiceCollectionExtensions
                 sp.GetRequiredService<ILogger<QualityRecordWriter>>());
         });
 
+        // Idempotency state under silver/_state/ (R3.10): claim lease and source-busy settings are validated at
+        // host start, including the lease against host.json's functionTimeout.
+        services.AddProcessingStateSettings(configuration);
+        services.AddScoped<IProcessingStateStore>(sp =>
+        {
+            var blobClient = sp.GetRequiredKeyedService<BlobServiceClient>(DataStorageKeys.DataStorage);
+            var storage = sp.GetRequiredService<IOptions<DataStorageSettings>>().Value;
+            var state = sp.GetRequiredService<IOptions<ProcessingStateSettings>>().Value;
+            return new BlobProcessingStateStore(blobClient, storage.SilverContainer, state.ClaimLease,
+                sp.GetService<TimeProvider>() ?? TimeProvider.System,
+                sp.GetRequiredService<ResiliencePipelineProvider<string>>(),
+                sp.GetRequiredService<ILogger<BlobProcessingStateStore>>());
+        });
+
         // Source class by vendor (R3.9, research D10); a bad value fails host start.
         services.AddOptions<SourceClassSettings>()
             .Configure(options => options.Classes = SourceClassSettings.Resolve(configuration).Classes)

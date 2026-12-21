@@ -47,7 +47,7 @@ public sealed class ProcessDatasetEndToEndTests
             readerMock.Object, writerMock.Object, (quarantineMock ?? new Mock<IQuarantineWriter>()).Object, registryMock.Object,
             publisher, new CsvParserService(), new SchemaTransformer(),
             new DataQualityValidator(), new RecordEnricher(), metricsEmitterMock.Object,
-            TestQuality.Writer(), new QualityAssessor(), NullLogger<ProcessDatasetCommandHandler>.Instance);
+            TestQuality.Writer(), new QualityAssessor(), new InMemoryProcessingStateStore(), NullLogger<ProcessDatasetCommandHandler>.Instance);
     }
 
     [Fact]
