@@ -259,6 +259,13 @@ public sealed class ProcessDatasetFunction
                 }),
                 cancellationToken);
         }
+        catch (SourceBusyException busy)
+        {
+            // R3.10: another event holds the source key. Transient: until rescheduling (T104) exists the broker
+            // redelivers the message, so it is rethrown, not completed or dead-lettered.
+            _logger.LogWarning(busy, "Source of dataset {DatasetId} is busy — message will be retried", datasetId);
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception processing dataset {DatasetId}", datasetId);

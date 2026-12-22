@@ -130,7 +130,7 @@ public sealed class DeterministicDefectRoutingTests
         var handler = new ProcessDatasetCommandHandler(
             _reader.Object, _silver.Object, _quarantine.Object, _registry.Object, publisher ?? _publisher,
             new CsvParserService(), new SchemaTransformer(), validator, new RecordEnricher(),
-            Mock.Of<IProcessingMetricsEmitter>(), quality ?? TestQuality.Writer(), new QualityAssessor(), NullLogger<ProcessDatasetCommandHandler>.Instance);
+            Mock.Of<IProcessingMetricsEmitter>(), quality ?? TestQuality.Writer(), new QualityAssessor(), new InMemoryProcessingStateStore(), NullLogger<ProcessDatasetCommandHandler>.Instance);
         var mediator = new Mock<IMediator>();
         mediator.Setup(m => m.Send(It.IsAny<ProcessDatasetCommand>(), It.IsAny<CancellationToken>()))
             .Returns((ProcessDatasetCommand c, CancellationToken t) => handler.Handle(c, t));

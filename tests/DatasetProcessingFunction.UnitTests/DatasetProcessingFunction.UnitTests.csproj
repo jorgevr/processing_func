@@ -28,6 +28,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The deployed host.json, so the ProcessingStateSettings validator can read functionTimeout from it (T102). -->
+    <Content Include="..\..\src\DatasetProcessingFunction\host.json" Link="host.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\DatasetProcessingFunction.Domain\DatasetProcessingFunction.Domain.csproj" />
     <ProjectReference Include="..\..\src\DatasetProcessingFunction.Application\DatasetProcessingFunction.Application.csproj" />
     <ProjectReference Include="..\..\src\DatasetProcessingFunction.Infrastructure\DatasetProcessingFunction.Infrastructure.csproj" />
