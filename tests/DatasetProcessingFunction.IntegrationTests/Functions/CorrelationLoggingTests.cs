@@ -141,7 +141,9 @@ public sealed class CorrelationLoggingTests
             .Returns((ProcessDatasetCommand c, CancellationToken t) => handler.Handle(c, t).ContinueWith(x => x.Result, t));
 
         var function = new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), loggers.CreateLogger<ProcessDatasetFunction>());
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), loggers.CreateLogger<ProcessDatasetFunction>());
         var message = ServiceBusModelFactory.ServiceBusReceivedMessage(
             body: new BinaryData(Encoding.UTF8.GetBytes(Envelope)), messageId: "msg-1");
 

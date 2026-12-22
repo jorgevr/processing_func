@@ -135,7 +135,9 @@ public sealed class DeterministicDefectRoutingTests
         mediator.Setup(m => m.Send(It.IsAny<ProcessDatasetCommand>(), It.IsAny<CancellationToken>()))
             .Returns((ProcessDatasetCommand c, CancellationToken t) => handler.Handle(c, t));
         return new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
     }
 
     private static ServiceBusReceivedMessage Message() =>

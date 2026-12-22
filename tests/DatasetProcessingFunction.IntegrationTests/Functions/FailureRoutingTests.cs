@@ -111,7 +111,9 @@ public sealed class FailureRoutingTests
         }
 
         return new ProcessDatasetFunction(
-            mediator, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
     }
 
     private static ServiceBusReceivedMessage BuildMessage(string json) =>
