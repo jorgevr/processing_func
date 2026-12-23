@@ -7,10 +7,12 @@ using DatasetProcessingFunction.Application.Interfaces;
 using TraceContext = DatasetProcessingFunction.Application.Tracing.TraceContext;
 using DatasetProcessingFunction.Domain.Exceptions;
 using DatasetProcessingFunction.Domain.Services;
+using DatasetProcessingFunction.Infrastructure.Configuration;
 using DatasetProcessingFunction.Infrastructure.Messaging;
 using MediatR;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace DatasetProcessingFunction.Functions;
 
@@ -18,13 +20,21 @@ public sealed class ProcessDatasetFunction
 {
     private readonly IMediator _mediator;
     private readonly IDatasetEventValidator _eventValidator;
+    private readonly ISourceBusyRescheduler _rescheduler;
+    private readonly ProcessingStateSettings _settings;
     private readonly ILogger<ProcessDatasetFunction> _logger;
 
     public ProcessDatasetFunction(
-        IMediator mediator, IDatasetEventValidator eventValidator, ILogger<ProcessDatasetFunction> logger)
+        IMediator mediator,
+        IDatasetEventValidator eventValidator,
+        ISourceBusyRescheduler rescheduler,
+        IOptions<ProcessingStateSettings> settings,
+        ILogger<ProcessDatasetFunction> logger)
     {
         _mediator = mediator ?? throw new ArgumentNullException(nameof(mediator));
         _eventValidator = eventValidator ?? throw new ArgumentNullException(nameof(eventValidator));
+        _rescheduler = rescheduler ?? throw new ArgumentNullException(nameof(rescheduler));
+        _settings = settings?.Value ?? throw new ArgumentNullException(nameof(settings));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -261,10 +271,41 @@ public sealed class ProcessDatasetFunction
         }
         catch (SourceBusyException busy)
         {
-            // R3.10: another event holds the source key. Transient: until rescheduling (T104) exists the broker
-            // redelivers the message, so it is rethrown, not completed or dead-lettered.
-            _logger.LogWarning(busy, "Source of dataset {DatasetId} is busy — message will be retried", datasetId);
-            throw;
+            // R3.10: another event holds the source key. Transient, so never abandoned (that would spend a delivery
+            // attempt): schedule a copy first, then complete the original. A scheduling failure propagates and
+            // leaves the original uncompleted, so it is retried.
+            var decision = SourceBusyCounter.Evaluate(message.ApplicationProperties, _settings.BusyMaxReschedules);
+
+            if (decision.Exhausted)
+            {
+                _logger.LogError(busy,
+                    "Source of dataset {DatasetId} still busy after {Count} reschedules — dead-lettering",
+                    datasetId, decision.Count);
+                DeadLetterMetrics.Record("SourceBusyExhausted");
+                await messageActions.DeadLetterMessageAsync(
+                    message, null, "SourceBusyExhausted",
+                    JsonSerializer.Serialize(new
+                    {
+                        error_type = "SourceBusyExhausted",
+                        dataset_id = datasetId,
+                        event_id = evt.Id,
+                        reschedules = decision.Count,
+                    }),
+                    cancellationToken);
+                return;
+            }
+
+            _logger.LogWarning(busy,
+                "Source of dataset {DatasetId} is busy — rescheduling in {DelaySeconds} s (reschedule {Count})",
+                datasetId, _settings.BusyRetryDelaySeconds, decision.Count + 1);
+            await _rescheduler.ScheduleCopyAsync(
+                new SourceBusyCopy(
+                    message.Body.ToString(), message.ContentType, message.Subject, message.CorrelationId,
+                    decision.CopyProperties),
+                TimeSpan.FromSeconds(_settings.BusyRetryDelaySeconds),
+                cancellationToken);
+            DeadLetterMetrics.RecordSourceBusyReschedule();
+            await messageActions.CompleteMessageAsync(message, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -285,6 +326,12 @@ internal static class DeadLetterMetrics
 
     private static readonly Counter<long> DeadLettersByReason = Meter.CreateCounter<long>(
         "dead_letters_by_reason", "messages", "Messages dead-lettered, by reason.");
+
+    private static readonly Counter<long> SourceBusyReschedules = Meter.CreateCounter<long>(
+        "source_busy_reschedules", "messages", "Copies scheduled because another event held the source key (R3.10).");
+
+    /// <summary>One increment per copy scheduled; not counted when scheduling fails.</summary>
+    public static void RecordSourceBusyReschedule() => SourceBusyReschedules.Add(1);
 
     public static void Record(string reason) =>
         DeadLettersByReason.Add(1, new KeyValuePair<string, object?>("reason", reason));

@@ -86,6 +86,14 @@ builder.Services.AddSingleton(sp =>
     return sp.GetRequiredService<ServiceBusClient>().CreateSender(queueName);
 });
 
+// R3.10: SourceBusy copies are scheduled back onto the trigger queue.
+builder.Services.AddSingleton<ISourceBusyRescheduler>(sp =>
+{
+    var queueName = builder.Configuration["SERVICEBUS_QUEUE_NAME"]
+        ?? throw new InvalidOperationException("SERVICEBUS_QUEUE_NAME is required.");
+    return new ServiceBusSourceBusyRescheduler(sp.GetRequiredService<ServiceBusClient>().CreateSender(queueName));
+});
+
 // Data-account storage (dataset reads + Bronze writes, ADR 0005) and schema-registry storage
 // (a separate storage account) — settings resolution, client construction, resilience pipelines,
 // and interface bindings all live in these two extension methods. Each validates its own

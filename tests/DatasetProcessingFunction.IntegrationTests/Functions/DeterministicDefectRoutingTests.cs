@@ -26,6 +26,7 @@ namespace DatasetProcessingFunction.IntegrationTests.Functions;
 /// function and real handler; only the ports are fakes, writing into one list so "nothing
 /// written" is an assertion on a single place.
 /// </summary>
+[Collection(ProcessWideMetricsCollection.Name)]
 public sealed class DeterministicDefectRoutingTests
 {
     private const string EventId = "3f2a7c58-9b1e-4d0a-8f6c-2e5b1a7d9c04";
@@ -135,7 +136,9 @@ public sealed class DeterministicDefectRoutingTests
         mediator.Setup(m => m.Send(It.IsAny<ProcessDatasetCommand>(), It.IsAny<CancellationToken>()))
             .Returns((ProcessDatasetCommand c, CancellationToken t) => handler.Handle(c, t));
         return new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
     }
 
     private static ServiceBusReceivedMessage Message() =>

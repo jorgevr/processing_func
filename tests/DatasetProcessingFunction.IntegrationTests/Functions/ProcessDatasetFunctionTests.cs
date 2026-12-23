@@ -123,7 +123,9 @@ public sealed class ProcessDatasetFunctionTests
         var mediator = new Mock<IMediator>(MockBehavior.Strict);
         var actions = new Mock<ServiceBusMessageActions>();
         var function = new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
 
         await function.RunAsync(BuildMessage(WrongTypeEnvelope), actions.Object, CancellationToken.None);
 
@@ -148,7 +150,9 @@ public sealed class ProcessDatasetFunctionTests
         var mediator = new Mock<IMediator>(MockBehavior.Strict);
         var actions = new Mock<ServiceBusMessageActions>();
         var function = new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
 
         await function.RunAsync(BuildMessage(EnvelopeShapeViolation), actions.Object, CancellationToken.None);
 
@@ -172,7 +176,9 @@ public sealed class ProcessDatasetFunctionTests
             .ReturnsAsync(ProcessDatasetResult.Ok(5, new Uri("http://127.0.0.1:10000/devstoreaccount1/bronze/x/data.parquet")));
         var actions = new Mock<ServiceBusMessageActions>();
         var function = new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
 
         await function.RunAsync(BuildMessage(ValidEnvelope), actions.Object, CancellationToken.None);
 
@@ -194,7 +200,9 @@ public sealed class ProcessDatasetFunctionTests
                 "message too large", ServiceBusFailureReason.MessageSizeExceeded, "raw-energy-events"));
         var actions = new Mock<ServiceBusMessageActions>();
         var function = new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
 
         await function.RunAsync(BuildMessage(ValidEnvelope), actions.Object, CancellationToken.None);
 
@@ -219,7 +227,9 @@ public sealed class ProcessDatasetFunctionTests
                 "service busy", ServiceBusFailureReason.ServiceBusy, "raw-energy-events"));
         var actions = new Mock<ServiceBusMessageActions>();
         var function = new ProcessDatasetFunction(
-            mediator.Object, new DatasetAvailableEventValidator(), NullLogger<ProcessDatasetFunction>.Instance);
+            mediator.Object, new DatasetAvailableEventValidator(),
+            Mock.Of<DatasetProcessingFunction.Application.Interfaces.ISourceBusyRescheduler>(),
+            Microsoft.Extensions.Options.Options.Create(new DatasetProcessingFunction.Infrastructure.Configuration.ProcessingStateSettings()), NullLogger<ProcessDatasetFunction>.Instance);
 
         var act = () => function.RunAsync(BuildMessage(ValidEnvelope), actions.Object, CancellationToken.None);
 
