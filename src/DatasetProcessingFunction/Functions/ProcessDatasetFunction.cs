@@ -304,6 +304,7 @@ public sealed class ProcessDatasetFunction
                     decision.CopyProperties),
                 TimeSpan.FromSeconds(_settings.BusyRetryDelaySeconds),
                 cancellationToken);
+            DeadLetterMetrics.RecordSourceBusyReschedule();
             await messageActions.CompleteMessageAsync(message, cancellationToken);
         }
         catch (Exception ex)
@@ -325,6 +326,12 @@ internal static class DeadLetterMetrics
 
     private static readonly Counter<long> DeadLettersByReason = Meter.CreateCounter<long>(
         "dead_letters_by_reason", "messages", "Messages dead-lettered, by reason.");
+
+    private static readonly Counter<long> SourceBusyReschedules = Meter.CreateCounter<long>(
+        "source_busy_reschedules", "messages", "Copies scheduled because another event held the source key (R3.10).");
+
+    /// <summary>One increment per copy scheduled; not counted when scheduling fails.</summary>
+    public static void RecordSourceBusyReschedule() => SourceBusyReschedules.Add(1);
 
     public static void Record(string reason) =>
         DeadLettersByReason.Add(1, new KeyValuePair<string, object?>("reason", reason));

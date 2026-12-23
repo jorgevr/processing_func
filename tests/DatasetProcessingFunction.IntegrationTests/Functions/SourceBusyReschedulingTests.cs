@@ -17,11 +17,19 @@ using Moq;
 
 namespace DatasetProcessingFunction.IntegrationTests.Functions;
 
+/// <summary>Both classes touch the process-wide <c>dead_letters_by_reason</c> meter and listen to it; running them one at a time keeps each listener's snapshot its own.</summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ProcessWideMetricsCollection
+{
+    public const string Name = "Process-wide metrics";
+}
+
 /// <summary>
 /// T099, T100 (R3.10): a <c>SourceBusy</c> outcome is rescheduled, never abandoned. The copy is scheduled before the
 /// original is completed; after <c>SOURCE_BUSY_MAX_RESCHEDULES</c> the message is dead-lettered
 /// <c>SourceBusyExhausted</c> and no further copy is scheduled.
 /// </summary>
+[Collection(ProcessWideMetricsCollection.Name)]
 public sealed class SourceBusyReschedulingTests
 {
     private const string EventId = "3f2a7c58-9b1e-4d0a-8f6c-2e5b1a7d9c04";
@@ -116,6 +124,19 @@ public sealed class SourceBusyReschedulingTests
             deliveryCount: 4);
     }
 
+    private static (Func<long> Total, IDisposable Listener) CountReschedules()
+    {
+        long total = 0;
+        var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == "source_busy_reschedules") l.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref total, value));
+        listener.Start();
+        return (() => Interlocked.Read(ref total), listener);
+    }
+
     private static (Func<IReadOnlyDictionary<string, long>> Snapshot, IDisposable Listener) CountDeadLetters()
     {
         var counts = new Dictionary<string, long>();
@@ -141,9 +162,12 @@ public sealed class SourceBusyReschedulingTests
     public async Task SourceBusy_SchedulesACopyThirtySecondsLater_ThenCompletesTheOriginal_NeverAbandons()
     {
         var message = Message();
+        var (reschedules, listener) = CountReschedules();
+        using var _ = listener;
 
         await BuildFunction().RunAsync(message, _actions.Object, CancellationToken.None);
 
+        reschedules().Should().Be(1, "one increment per rescheduled copy");
         _calls.Should().Equal("schedule", "complete");
         var (copy, delay) = _copies.Should().ContainSingle().Subject;
         delay.Should().Be(TimeSpan.FromSeconds(30));
@@ -167,7 +191,10 @@ public sealed class SourceBusyReschedulingTests
 
         var act = () => BuildFunction().RunAsync(Message(), _actions.Object, CancellationToken.None);
 
+        var (reschedules, listener) = CountReschedules();
+        using var _ = listener;
         await act.Should().ThrowAsync<ServiceBusException>();
+        reschedules().Should().Be(0, "a failed scheduling is not a rescheduled copy");
         _calls.Should().BeEmpty("the original is neither completed nor dead-lettered");
         _actions.Verify(a => a.CompleteMessageAsync(
             It.IsAny<ServiceBusReceivedMessage>(), It.IsAny<CancellationToken>()), Times.Never);
@@ -187,9 +214,12 @@ public sealed class SourceBusyReschedulingTests
     {
         var (snapshot, listener) = CountDeadLetters();
         using var _ = listener;
+        var (reschedules, rescheduleListener) = CountReschedules();
+        using var __ = rescheduleListener;
 
         await BuildFunction().RunAsync(Message(10), _actions.Object, CancellationToken.None);
 
+        reschedules().Should().Be(0);
         _calls.Should().Equal("deadletter");
         _copies.Should().BeEmpty();
         var (reason, detail) = _deadLetters.Should().ContainSingle().Subject;

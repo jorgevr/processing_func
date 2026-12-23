@@ -26,6 +26,7 @@ namespace DatasetProcessingFunction.IntegrationTests.Functions;
 /// function and real handler; only the ports are fakes, writing into one list so "nothing
 /// written" is an assertion on a single place.
 /// </summary>
+[Collection(ProcessWideMetricsCollection.Name)]
 public sealed class DeterministicDefectRoutingTests
 {
     private const string EventId = "3f2a7c58-9b1e-4d0a-8f6c-2e5b1a7d9c04";
