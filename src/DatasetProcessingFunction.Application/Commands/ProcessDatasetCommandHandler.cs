@@ -310,7 +310,11 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                 ValidationPassCount: validationResult.PassCount,
                 ValidationFailCount: validationResult.FailCount,
                 ProcessingDurationMs: sw.ElapsedMilliseconds,
-                BronzePath: silverPath));
+                SilverPath: silverPath,
+                RowsIn: validationResult.SourceRows,
+                QuarantineByReason: validationResult.Rejected
+                    .GroupBy(r => r.Why.ReasonCode)
+                    .ToDictionary(g => g.Key, g => g.Count())));
 
             return new ProcessDatasetResult.Published(recordCount, silverPath, qualityUri);
         }
@@ -395,6 +399,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         if (await _state.HasProcessedEventAsync(request.EventId, cancellationToken))
         {
             _logger.LogInformation("Event {EventId} was already processed — no-op", request.EventId);
+            _metricsEmitter.RecordNoOp(request.DatasetId, "duplicate_event");
             return (new ProcessDatasetResult.NoOp(NoOpCause.DuplicateEvent), new SourceSnapshot(null, null, null));
         }
 
@@ -406,7 +411,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             case SourceDisposition.Unchanged:
                 return (await NoOpAsync(request, source, NoOpCause.UnchangedContent, "unchanged_content", cancellationToken), snapshot);
             case SourceDisposition.Busy:
-                throw BusyException(source, snapshot);
+                throw BusyException(request, source, snapshot);
             default:
                 return (null, snapshot);
         }
@@ -419,8 +424,23 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         _logger.LogInformation(
             "Dataset {DatasetId} version {Version} (event {EventId}) is a no-op: {Cause}",
             request.DatasetId, request.Version, request.EventId, cause);
-        await _state.RecordNoOpAsync(request.EventId, source, request.Version, outcome, cancellationToken);
+        using (var stateActivity = StartStateWrite(request))
+            await _state.RecordNoOpAsync(request.EventId, source, request.Version, outcome, cancellationToken);
+        _metricsEmitter.RecordNoOp(request.DatasetId, outcome);
         return new ProcessDatasetResult.NoOp(cause);
+    }
+
+    private static Activity? StartStateWrite(ProcessDatasetCommand request)
+    {
+        var activity = DatasetActivitySource.Source.StartActivity("dataset.state.write");
+        activity?.SetTag("dataset_id", request.DatasetId);
+        return activity;
+    }
+
+    private SourceBusyException BusyException(ProcessDatasetCommand request, SourceIdentity source, SourceSnapshot snapshot)
+    {
+        _metricsEmitter.RecordSourceClaimConflict(request.DatasetId);
+        return BusyException(source, snapshot);
     }
 
     private static SourceBusyException BusyException(SourceIdentity source, SourceSnapshot snapshot) =>
@@ -435,7 +455,9 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
     {
         for (var attempt = 1; attempt <= MaxClaimAttempts; attempt++)
         {
-            var result = await _state.TryClaimAsync(source, request.EventId, request.Version, snapshot, cancellationToken);
+            ClaimResult result;
+            using (var stateActivity = StartStateWrite(request))
+                result = await _state.TryClaimAsync(source, request.EventId, request.Version, snapshot, cancellationToken);
             switch (result.Status)
             {
                 case ClaimStatus.Claimed:
@@ -444,7 +466,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
                     return new ClaimOutcome(null, null,
                         await NoOpAsync(request, source, NoOpCause.SupersededVersion, "superseded_version", cancellationToken));
                 case ClaimStatus.Busy:
-                    throw BusyException(source, snapshot);
+                    throw BusyException(request, source, snapshot);
             }
 
             var (noOp, fresh) = await CheckSourceAsync(request, source, cancellationToken);
@@ -453,7 +475,7 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
             snapshot = fresh;
         }
 
-        throw BusyException(source, snapshot);
+        throw BusyException(request, source, snapshot);
     }
 
     // After the publish: marker, then the pointer (If-Match the claim). A lost pointer write to a later
@@ -465,7 +487,10 @@ public sealed class ProcessDatasetCommandHandler : IRequestHandler<ProcessDatase
         var state = new SourceState(
             request.Version, request.FileHash, request.MappingVersion, request.SchemaVersion,
             outcome, request.EventId, partitions, _time.GetUtcNow());
-        if (await _state.RecordSuccessAsync(request.EventId, source, state, claimETag, cancellationToken))
+        bool recorded;
+        using (var stateActivity = StartStateWrite(request))
+            recorded = await _state.RecordSuccessAsync(request.EventId, source, state, claimETag, cancellationToken);
+        if (recorded)
             return null;
 
         var latest = await _state.GetSourceStateAsync(source, cancellationToken);

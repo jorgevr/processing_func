@@ -33,7 +33,7 @@ internal sealed class ProcessingRig
     public BlobProcessingStateStore State { get; }
     public ProcessDatasetCommandHandler Handler { get; }
 
-    public ProcessingRig()
+    public ProcessingRig(IProcessingMetricsEmitter? emitter = null)
     {
         var pipelines = StateBlobFake.Pipelines();
         State = new BlobProcessingStateStore(
@@ -75,7 +75,7 @@ internal sealed class ProcessingRig
             new QuarantineWriter(Blobs.Service, StateBlobFake.QuarantineContainerName, quarantineContract, pipelines,
                 NullLogger<QuarantineWriter>.Instance),
             registry.Object, publisher.Object, new CsvParserService(), new SchemaTransformer(),
-            new DataQualityValidator(), new RecordEnricher(), Mock.Of<IProcessingMetricsEmitter>(),
+            new DataQualityValidator(), new RecordEnricher(), emitter ?? Mock.Of<IProcessingMetricsEmitter>(),
             new QualityRecordWriter(Blobs.Service, StateBlobFake.ContainerName, qualityContract, pipelines,
                 NullLogger<QualityRecordWriter>.Instance),
             new QualityAssessor(), State, NullLogger<ProcessDatasetCommandHandler>.Instance, Clock);
