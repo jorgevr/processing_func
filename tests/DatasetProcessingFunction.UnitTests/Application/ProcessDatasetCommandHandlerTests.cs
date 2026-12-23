@@ -372,6 +372,73 @@ public sealed class ProcessDatasetCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_PartialRejection_StartsWriteSpans_AndEmitsRowsInAndQuarantineByReason()
+    {
+        var emitter = new Mock<IProcessingMetricsEmitter>();
+        var rig = new ProcessingRig(emitter.Object);
+        // its own trace id: a listener on this source changes the span ids other (parallel) suites record
+        const string traceId = "5b8aa5a2d2c872e8321cf37308d69df2";
+        var cmd = rig.Add(1, "aaa", ("2026-03-15", "10.0"), ("2026-03-15", "abc")) with
+        {
+            TraceParent = $"00-{traceId}-051581bf3cb55c13-01",
+        };
+
+        var spans = new List<string>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == TestActivitySourceNames.Processing,
+            Sample = (ref ActivityCreationOptions<ActivityContext> o) =>
+                o.Parent.TraceId.ToString() == traceId ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+            ActivityStarted = a =>
+            {
+                if (a.TraceId.ToString() == traceId)
+                    lock (spans) spans.Add(a.OperationName);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        await rig.Handler.Handle(cmd, CancellationToken.None);
+
+        spans.Should().Contain(["dataset.quarantine.write", "dataset.quality.write", "dataset.state.write"]);
+        emitter.Verify(m => m.Emit(It.Is<ProcessingMetrics>(pm =>
+            pm.RowsIn == 2 && pm.RecordsProcessed == 1 && pm.ValidationFailCount == 1 &&
+            pm.QuarantineByReason != null && pm.QuarantineByReason.Values.Sum() == 1 &&
+            pm.SilverPath != null)), Times.Once);
+    }
+
+    [Fact]
+    public async Task Handle_DuplicateEvent_RecordsNoOpByCause()
+    {
+        var emitter = new Mock<IProcessingMetricsEmitter>();
+        var rig = new ProcessingRig(emitter.Object);
+        var cmd = rig.Add(1, "aaa", ("2026-03-15", "10.0"));
+
+        await rig.Handler.Handle(cmd, CancellationToken.None);
+        await rig.Handler.Handle(cmd, CancellationToken.None);
+
+        emitter.Verify(e => e.RecordNoOp(cmd.DatasetId, "duplicate_event"), Times.Once);
+    }
+
+    [Fact]
+    public async Task Handle_HigherVersionMeetsLiveClaim_RecordsASourceClaimConflict()
+    {
+        var emitter = new Mock<IProcessingMetricsEmitter>();
+        var rig = new ProcessingRig(emitter.Object);
+        var v1 = rig.Add(1, "aaa", ("2026-03-15", "10.0"));
+        var v2 = rig.Add(2, "bbb", ("2026-03-15", "11.0"));
+        rig.OnPublish = async _ =>
+        {
+            rig.OnPublish = null;
+            var busy = async () => await rig.Handler.Handle(v2, CancellationToken.None);
+            await busy.Should().ThrowAsync<SourceBusyException>();
+        };
+
+        await rig.Handler.Handle(v1, CancellationToken.None);
+
+        emitter.Verify(e => e.RecordSourceClaimConflict(v2.DatasetId), Times.Once);
+    }
+
+    [Fact]
     public async Task Handle_UnknownSchema_ThrowsUnknownSchemaException()
     {
         // Registry returns null → handler throws UnknownSchemaException (FR-016)
