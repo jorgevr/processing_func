@@ -4,11 +4,11 @@ using Azure.Monitor.OpenTelemetry.Exporter;
 using DatasetProcessingFunction.Application.Commands;
 using DatasetProcessingFunction.Application.Interfaces;
 using DatasetProcessingFunction.Domain.Services;
-using DatasetProcessingFunction.Domain.Telemetry;
 using DatasetProcessingFunction.Infrastructure.Configuration;
 using DatasetProcessingFunction.Infrastructure.Contracts;
 using DatasetProcessingFunction.Infrastructure.Messaging;
 using DatasetProcessingFunction.Infrastructure.Telemetry;
+using DatasetProcessingFunction.Telemetry;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Builder;
 using Microsoft.Azure.Functions.Worker.OpenTelemetry;
@@ -33,27 +33,10 @@ builder.Services.Configure<LoggerFilterOptions>(opts =>
         opts.Rules.Remove(rule);
 });
 
-// R3.8 (research finding A6): logging scopes (CorrelationId, EventId, MessageId) only reach OpenTelemetry
-// log records when the provider is told to include them.
-builder.Logging.AddOpenTelemetry(o => o.IncludeScopes = true);
-
-// OpenTelemetry — Exporter-only path (no AspNetCore distro, no duplicate request spans — Constitution IX)
-var appInsightsConnStr = builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"];
-
-builder.Services.AddOpenTelemetry()
-    .WithTracing(tracing =>
-    {
-        tracing.AddSource(DatasetActivitySource.Source.Name);
-        if (!string.IsNullOrWhiteSpace(appInsightsConnStr))
-            tracing.AddAzureMonitorTraceExporter(o => o.ConnectionString = appInsightsConnStr);
-    })
-    .WithMetrics(metrics =>
-    {
-        metrics.AddMeter(ProcessingMetricsEmitter.MeterName);
-        if (!string.IsNullOrWhiteSpace(appInsightsConnStr))
-            metrics.AddAzureMonitorMetricExporter(o => o.ConnectionString = appInsightsConnStr);
-    })
-    .UseFunctionsWorkerDefaults();
+// Logging scopes (CorrelationId, EventId, MessageId) and the traces/metrics exporters (spec 004: plus logs) are wired in
+// Telemetry/TelemetryRegistration.cs. Exporter-only path (no AspNetCore distro, no duplicate request spans — Constitution IX).
+builder.Logging.AddProcessingLogging();
+builder.Services.AddProcessingTelemetry(builder.Configuration);
 
 // MediatR
 builder.Services.AddMediatR(cfg =>

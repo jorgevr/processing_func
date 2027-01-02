@@ -22,6 +22,7 @@ namespace DatasetProcessingFunction.IntegrationTests.Functions;
 /// <c>correlation_id</c>, both through a plain scope-capturing logger and through the OpenTelemetry logging
 /// pipeline (research finding A6: scopes only reach exporters when <c>IncludeScopes</c> is on).
 /// </summary>
+[Collection("Telemetry")]
 public sealed class CorrelationLoggingTests
 {
     private const string CorrelationId = "b1d4e8f0-6a22-4c17-9e83-5d0c7f31ab99";
@@ -203,6 +204,35 @@ public sealed class CorrelationLoggingTests
     }
 
     [Fact]
+    public async Task EveryLine_CarriesTheMessageIds_ThroughTheProductionTelemetryWiring()
+    {
+        // Spec 004 T014: same assertions, but the pipeline is AddProcessingLogging/AddProcessingTelemetry as in Program.cs.
+        await using var host = await Telemetry.TelemetryTestHost.StartAsync();
+
+        await RunOneMessageAsync(host.LoggerFactory, EmptyCsv);
+
+        var lines = host.Logs
+            .Where(l => l.Category is not null &&
+                        (l.Category.EndsWith(nameof(ProcessDatasetFunction)) || l.Category.EndsWith(nameof(ProcessDatasetCommandHandler))))
+            .ToList();
+        lines.Should().Contain(l => l.Category!.EndsWith(nameof(ProcessDatasetFunction)));
+        lines.Should().Contain(l => l.Category!.EndsWith(nameof(ProcessDatasetCommandHandler)));
+
+        // D11: lines logged before the envelope validates cannot carry a validated correlation_id.
+        var afterValidation = lines.Where(l => l.Body is null || !l.Body.StartsWith(FirstLine, StringComparison.Ordinal)).ToList();
+        afterValidation.Should().NotBeEmpty();
+        foreach (var line in afterValidation)
+            line.ValuesOf("CorrelationId").Should().NotBeEmpty($"'{line.Body}' must carry the correlation id")
+                .And.OnlyContain(v => (string?)v == CorrelationId);
+
+        foreach (var line in afterValidation.Where(l => l.Category!.EndsWith(nameof(ProcessDatasetFunction))))
+        {
+            line.ValuesOf("EventId").Should().Contain(EventId);
+            line.ValuesOf("MessageId").Should().Contain("msg-1");
+        }
+    }
+
+    [Fact]
     public async Task OpenTelemetryPipeline_WithoutIncludeScopes_DropsTheCorrelationId()
     {
         var exported = new List<Line>();
@@ -225,9 +255,13 @@ public sealed class CorrelationLoggingTests
             dir = dir.Parent;
         dir.Should().NotBeNull("the repo root holds the solution file");
 
-        var program = File.ReadAllText(Path.Combine(dir!.FullName, "src", "DatasetProcessingFunction", "Program.cs"));
+        // Spec 004: the wiring moved from Program.cs to TelemetryRegistration.cs; Program.cs must still call it.
+        var functionDir = Path.Combine(dir!.FullName, "src", "DatasetProcessingFunction");
+        var program = File.ReadAllText(Path.Combine(functionDir, "Program.cs"));
+        var registration = File.ReadAllText(Path.Combine(functionDir, "Telemetry", "TelemetryRegistration.cs"));
 
-        Regex.IsMatch(program, @"Logging\s*\.AddOpenTelemetry\([^;]*IncludeScopes\s*=\s*true", RegexOptions.Singleline)
-            .Should().BeTrue("Program.cs must enable scopes on the OpenTelemetry logger provider (research finding A6)");
+        program.Should().Contain("AddProcessingLogging()", "Program.cs must wire the OpenTelemetry logger provider");
+        Regex.IsMatch(registration, @"Logging\s*\.AddOpenTelemetry\([^;]*IncludeScopes\s*=\s*true", RegexOptions.Singleline | RegexOptions.IgnoreCase)
+            .Should().BeTrue("the logging registration must enable scopes on the OpenTelemetry logger provider (research finding A6)");
     }
 }
